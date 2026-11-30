@@ -1,0 +1,42 @@
+# 飞星阁控制台（api）· 裸 Docker 一键部署
+#
+#   cp .env.example .env && vim .env     # 填强密码
+#   docker compose up -d --build
+#
+# 端口只绑 127.0.0.1，公网访问请用宝塔/nginx 反代 + HTTPS（见 DEPLOY.md）。
+# 网关（API）与在线控制台的差异只有一处：网关需要 `API_HOST=0.0.0.0`
+# 才能被容器外的反代连上，这里由 entrypoint 统一设置，无需改。
+services:
+  feixingge:
+    build:
+      context: .
+      args:
+        # 国内网络加速：改成 https://registry.npmmirror.com
+        NPM_REGISTRY: ""
+    container_name: feixingge
+    restart: unless-stopped
+    # 只绑回环：公网流量必须走宝塔反代；安全组也不要放行 9080/9081。
+    ports:
+      - "127.0.0.1:9080:9080"   # 网关（OpenAI / Anthropic / Google 兼容 API）
+      - "127.0.0.1:9081:9081"   # 飞星阁控制台
+    environment:
+      - TZ=Asia/Shanghai
+      # 首次管理员密码：公网务必用强密码（>=12 位，含大小写+数字+符号）
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      # 可选：预设网关 API Key（留空则首次自动生成，持久化在 data/keys.json）
+      - API_KEY=${API_KEY:-}
+    volumes:
+      # 数据持久化：管理员账号、API Key、百度 cookie 都在这里
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9081/api/admin/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # 日志轮转：长期运行防止 docker 日志无限增长撑爆磁盘
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

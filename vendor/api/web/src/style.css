@@ -1,0 +1,861 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   设计基线 · 浅色控制台
+   ------------------------------------------------------------
+   这套系统的本体是「模型网关的控制室」：请求量、账号池、
+   上游健康、积分流水。信息密度高、看数时间长，走白底分层
+   + 深青信号色 + 等宽数字的方向。
+
+   全站共用这一份。改这里等于全站生效，避免每个页面各写一遍
+   卡片圆角/阴影/表格样式后又各自漂移。
+   ============================================================ */
+
+
+:root {
+  color-scheme: light;
+  /* 分层底色：页面底是灰、卡片是白，用明度而不是边框来区分层级 */
+  --lab-bg: #f2f4f8;
+  --lab-bg-2: #eceff4;
+  --lab-surface: #ffffff;
+  --lab-surface-2: #f7f9fc;
+  --lab-surface-3: #eff2f7;
+  --lab-surface-hover: #eef2f7;
+
+  --lab-border: #e2e7ee;
+  --lab-border-strong: #ccd4df;
+
+  --lab-text: #1a2332;
+  --lab-text-sub: #4e5f75;
+  /* 白底对比 4.76:1（WCAG AA 正文标准），与 --lab-text-sub #4e5f75 层级仍拉开 */
+  --lab-text-mute: #64748b;
+
+  /* 信号色：整站唯一强调色，用在选中态、主按钮、关键数值。
+     浅底上用靛蓝（#3d5fe0，飞星阁主色）——蓝紫在白底上对比充足 */
+  --lab-primary: #3d5fe0;
+  --lab-primary-dim: rgba(61, 95, 224, 0.08);
+  --lab-primary-line: rgba(61, 95, 224, 0.28);
+  --lab-primary-glow: rgba(61, 95, 224, 0.05);
+
+  --lab-ok: #059669;
+  --lab-ok-dim: rgba(5, 150, 105, 0.08);
+  --lab-warn: #d97706;
+  --lab-warn-dim: rgba(217, 119, 6, 0.08);
+  --lab-danger: #dc2626;
+  --lab-danger-dim: rgba(220, 38, 38, 0.08);
+  /* sky 蓝为信息/序列/付费区分色，非漂移，不要收敛成主色青 */
+  --lab-info: #0284c7;
+  --lab-info-dim: rgba(2, 132, 199, 0.07);
+  --lab-info-line: rgba(2, 132, 199, 0.28);
+
+  --lab-radius: 14px;
+  --lab-radius-sm: 10px;
+  --lab-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 14px rgba(16, 24, 40, 0.05);
+  --lab-shadow-hover: 0 2px 4px rgba(16, 24, 40, 0.05), 0 12px 32px rgba(16, 24, 40, 0.10);
+  --lab-shadow-card: 0 1px 3px rgba(16, 24, 40, 0.03), 0 2px 8px rgba(16, 24, 40, 0.04);
+
+  /* 仅系统字体，无网络字体 */
+  --lab-mono: Consolas, 'Liberation Mono', monospace;
+  /* 仅系统字体，无网络字体 */
+  --lab-display: 'Bahnschrift', 'DIN Alternate', 'Segoe UI Variable Display', sans-serif;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--lab-bg);
+  color: var(--lab-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* 背景层：灰底 + 极淡网格 + 左上/右上角青色辉光。
+   纯色底会让整屏发闷，网格给「工程面板」的质感，
+   辉光把视觉重心压到内容区左上（阅读起点）。 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(1200px 560px at 6% -6%, rgba(61, 95, 224, 0.07), transparent 65%),
+    radial-gradient(1000px 500px at 98% -2%, rgba(61, 95, 224, 0.05), transparent 62%),
+    radial-gradient(800px 400px at 50% 100%, rgba(61, 95, 224, 0.02), transparent 55%),
+    linear-gradient(rgba(15, 23, 42, 0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(15, 23, 42, 0.018) 1px, transparent 1px);
+  background-size: auto, auto, auto, 44px 44px, 44px 44px;
+}
+#app {
+  position: relative;
+  z-index: 1;
+}
+
+/* 等宽数字：表格、指标、ID 一律走这个类。
+   比例字体下数字宽度不一，逐行累加会让整列看起来在抖。 */
+.num,
+.mono {
+  font-family: var(--lab-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.2px;
+}
+
+/* ---------- 卡片：白面浮在灰底上，阴影极轻 ----------
+   box-shadow 必须 !important：AntD 的 css-in-js 注入晚于全局 CSS，
+   同权重会被组件默认值覆盖（实测 boxShadowTertiary token 也压不住） */
+.ant-card {
+  border-radius: var(--lab-radius);
+  border: 1px solid var(--lab-border);
+  background: var(--lab-surface);
+  box-shadow: var(--lab-shadow) !important;
+  transition: box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ant-card-bordered {
+  border: 1px solid var(--lab-border);
+}
+.ant-card-head {
+  border-bottom: 1px solid var(--lab-border);
+  min-height: 48px;
+  padding: 0 20px;
+  position: relative;
+}
+/* 卡片头下沿中央的短衬线：给「标题区 / 内容区」的分界一个可见的锚点，
+   比整条边框更轻，又不至于让大卡片内部失去结构感 */
+.ant-card-head::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  bottom: -1px;
+  width: 28px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--lab-primary);
+  opacity: 0.55;
+}
+.ant-card-head-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lab-text);
+  letter-spacing: 0.3px;
+}
+.ant-card-body {
+  padding: 20px;
+}
+.ant-card-extra {
+  color: var(--lab-text-sub);
+}
+
+/* 指标卡：悬停时轻微抬起，让「一排卡片」有反馈 */
+.ant-card.h-full:hover,
+.stat-card:hover {
+  box-shadow: var(--lab-shadow-hover);
+  border-color: var(--lab-border-strong);
+  transform: translateY(-2px);
+}
+
+/* ---------- 统计数值：等宽、加大、收紧字距 ---------- */
+.ant-statistic-title {
+  font-size: 11.5px;
+  color: var(--lab-text-mute);
+  margin-bottom: 8px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  font-weight: 500;
+}
+.ant-statistic-content {
+  font-family: var(--lab-mono);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--lab-text);
+  line-height: 1.15;
+}
+.ant-statistic-content-suffix {
+  font-size: 12px;
+  color: var(--lab-text-mute);
+  margin-left: 4px;
+  font-weight: 400;
+}
+
+/* ---------- 表格：表头压灰、行悬停、斑马纹、去掉重边框 ---------- */
+.ant-table {
+  font-size: 13px;
+  background: transparent;
+}
+.ant-table-thead > tr > th {
+  background: var(--lab-surface-2) !important;
+  color: var(--lab-text-sub) !important;
+  font-weight: 600 !important;
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--lab-border) !important;
+  padding: 10px 12px !important;
+}
+.ant-table-thead > tr > th::before {
+  display: none !important;
+}
+.ant-table-tbody > tr > td {
+  border-bottom: 1px solid var(--lab-border);
+  padding: 10px 12px !important;
+  transition: background 0.15s ease;
+}
+.ant-table-tbody > tr:nth-child(even) > td {
+  /* 字面量：极淡 slate 底，只此一处用 rgba 字面值，归属 token 体系的 slate 底层（slate-900 按 1.2% 透明度） */
+  background: rgba(15, 23, 42, 0.012);
+}
+.ant-table-tbody > tr:hover > td {
+  background: var(--lab-surface-hover) !important;
+}
+.ant-table-tbody > tr.row-selected > td {
+  background: var(--lab-primary-dim) !important;
+}
+/* 表格里的数字对齐：等宽 + 右对齐由列定义决定，这里只统一字形 */
+.ant-table-tbody .num {
+  font-family: var(--lab-mono);
+  font-variant-numeric: tabular-nums;
+}
+/* 表格里的 font-mono（Tailwind 工具类）也吃 tabular-nums：
+   时间戳、Token 数等数字列各页都在用，统一后整列不再抖 */
+.ant-table-tbody .font-mono,
+.ant-table-tbody .num {
+  font-variant-numeric: tabular-nums;
+}
+.ant-pagination {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 按钮 / 输入：统一圆角与聚焦环 ---------- */
+.ant-btn {
+  border-radius: var(--lab-radius-sm);
+  font-weight: 500;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ant-btn-primary {
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(61, 95, 224, 0.20);
+}
+.ant-btn-primary:hover {
+  box-shadow: 0 4px 14px rgba(61, 95, 224, 0.28);
+  transform: translateY(-1px);
+}
+.ant-btn-primary:active {
+  transform: translateY(0);
+}
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-select-selector,
+.ant-input-number,
+.ant-picker {
+  border-radius: var(--lab-radius-sm) !important;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.ant-input:focus,
+.ant-input-focused,
+.ant-input-affix-wrapper:focus-within,
+.ant-select-focused .ant-select-selector {
+  box-shadow: 0 0 0 3px var(--lab-primary-dim) !important;
+}
+
+/* ---------- 标签：去掉过重描边，走半透明底 ---------- */
+.ant-tag {
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  padding: 1px 8px;
+  line-height: 18px;
+}
+
+/* ---------- 描述列表：标签/值分明 ---------- */
+.ant-descriptions-item-label {
+  color: var(--lab-text-mute) !important;
+  font-size: 12px !important;
+}
+.ant-descriptions-item-content {
+  color: var(--lab-text) !important;
+  font-size: 13px !important;
+}
+.ant-descriptions-bordered .ant-descriptions-item-label {
+  background: var(--lab-surface-2) !important;
+}
+
+/* ---------- 空态：浅色下插图本来就淡，稍微收一点即可 ---------- */
+.ant-empty-image {
+  opacity: 0.65;
+}
+.ant-empty-description {
+  color: var(--lab-text-mute);
+  font-size: 12px;
+}
+/* 空态整体压淡一档：空态不该与有数据的区块抢注意力 */
+.ant-empty {
+  padding: 18px 0;
+  opacity: 0.92;
+}
+
+/* ---------- 抽屉 / 弹窗 ---------- */
+.ant-drawer-header {
+  border-bottom: 1px solid var(--lab-border);
+}
+.ant-drawer-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ant-modal-content {
+  border: 1px solid var(--lab-border-strong);
+  border-radius: var(--lab-radius) !important;
+}
+.ant-modal-header {
+  border-bottom: 1px solid var(--lab-border);
+}
+
+/* ---------- Alert 提示条 ---------- */
+.ant-alert {
+  border-radius: var(--lab-radius-sm);
+}
+.ant-alert-info {
+  background: var(--lab-primary-glow);
+  border-color: var(--lab-primary-line);
+}
+.ant-alert-warning {
+  background: var(--lab-warn-dim);
+}
+.ant-alert-error {
+  background: var(--lab-danger-dim);
+}
+
+/* ---------- 进度条 ---------- */
+.ant-progress-bg {
+  border-radius: 4px;
+}
+
+/* ---------- 滚动条 ---------- */
+/* Firefox：走标准属性（::-webkit-scrollbar 对它无效） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c8d0db transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #c8d0db;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a8b4c4;
+}
+
+/* ---------- 键盘可达性：Tab 聚焦时给统一的信号色描环 ----------
+   默认 outline 在深浅底上都偏弱且各浏览器形状不一；
+   控件密集的控制台必须让键盘用户看清焦点在哪。
+   文本输入类（input/textarea/选择器）AntD 自带聚焦态，排除以免双重描环。 */
+a:focus-visible,
+button:focus-visible,
+[role='button']:focus-visible,
+.ant-btn:focus-visible,
+.ant-switch:focus-visible,
+.ant-radio-button-wrapper:focus-visible,
+.ant-pagination-item:focus-visible,
+.ant-menu-item:focus-visible,
+.ant-tabs-tab:focus-visible {
+  outline: 2px solid var(--lab-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ---------- 载入错峰：卡片依次浮起，一次编排好过满屏微动效 ---------- */
+@keyframes lab-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .page > * {
+    animation: lab-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .page > *:nth-child(1) { animation-delay: 0.02s; }
+  .page > *:nth-child(2) { animation-delay: 0.07s; }
+  .page > *:nth-child(3) { animation-delay: 0.12s; }
+  .page > *:nth-child(4) { animation-delay: 0.17s; }
+  .page > *:nth-child(5) { animation-delay: 0.22s; }
+  .page > *:nth-child(6) { animation-delay: 0.27s; }
+}
+
+/* ============================================================
+   页面骨架：统一页头 + 内容间距
+   各页面用 .page / .page-head 即可得到一致的首屏结构
+   ============================================================ */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+/* 间距由 gap 统一负责：清掉直接子元素自带的 mt/mb，
+   否则「gap + margin」会叠成双倍间距，且各页面各不相同。
+   只作用于直接子元素，卡片内部的间距不受影响。 */
+.page > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+}
+.page-head h2 {
+  margin: 0;
+  font-family: var(--lab-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--lab-text);
+  letter-spacing: 0.5px;
+  line-height: 1.3;
+  position: relative;
+  padding-left: 13px;
+}
+/* 标题左侧信号条：与侧栏选中态、账号切换横幅同一套视觉语言，
+   给每一页的阅读起点一个统一锚点 */
+.page-head h2::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 4px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--lab-primary), #2f4bc9);
+  box-shadow: 0 0 8px rgba(61, 95, 224, 0.30);
+}
+.page-head .sub {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--lab-text-mute);
+  line-height: 1.5;
+}
+.page-head .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 卡片内的小节标题 */
+.section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lab-text);
+  letter-spacing: 0.2px;
+}
+
+/* 次级说明文字 */
+.hint-text {
+  font-size: 12px;
+  color: var(--lab-text-mute);
+  line-height: 1.6;
+}
+
+/* 页头右侧的浅色按钮：多个页面共用，放全局避免各组件 scoped 样式各写一遍
+   （scoped 只在声明它的组件内生效，写在某个页面里其余页面拿不到） */
+.ghost-btn {
+  border-radius: var(--lab-radius-sm);
+  color: var(--lab-text-sub);
+  background: transparent;
+  border-color: var(--lab-border-strong);
+  transition: all 0.2s ease;
+}
+.ghost-btn:hover {
+  color: var(--lab-primary) !important;
+  border-color: var(--lab-primary-line) !important;
+  background: var(--lab-primary-dim);
+}
+
+/* ============================================================
+   账号健康快照卡：内嵌账号卡片的统一样式
+   各通道（搭子/千问/TRAE/Qoder）共用同一套视觉规则
+   ============================================================ */
+.account-card {
+  padding: 14px;
+  border: 1px solid var(--lab-border);
+  border-radius: var(--lab-radius-sm);
+  background: var(--lab-surface-2);
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.account-card:hover {
+  border-color: var(--lab-border-strong);
+  background: var(--lab-surface);
+  box-shadow: var(--lab-shadow-card);
+}
+.account-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.account-card-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--lab-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-card-meta {
+  font-size: 11px;
+  color: var(--lab-text-mute);
+  font-family: var(--lab-mono);
+  margin-bottom: 8px;
+}
+.health-bar {
+  height: 5px;
+  background: var(--lab-surface-3);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.health-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.account-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+.account-card-error {
+  font-size: 11px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--lab-danger-dim);
+  color: var(--lab-danger);
+  line-height: 1.4;
+}
+
+/* ============================================================
+   趋势图容器
+   ============================================================ */
+.trend-block + .trend-block {
+  margin-top: 4px;
+}
+.trend-label {
+  font-size: 11px;
+  color: var(--lab-text-mute);
+  padding-left: 2px;
+  font-weight: 500;
+  letter-spacing: 0.3px;
+}
+.trend-chart {
+  height: 112px;
+  width: 100%;
+}
+
+/* ============================================================
+   积分池小卡（.qw-pool）：用量 / 模型 / 账号三个页面共用。
+   历史上三页各写一份且样式漂移（padding、字号都不一样），
+   收敛到全局后改一处全站生效。
+   ============================================================ */
+.qw-pool {
+  padding: 14px 16px;
+  border: 1px solid var(--lab-border);
+  border-radius: var(--lab-radius-sm);
+  background: var(--lab-surface-2);
+  height: 100%;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  overflow: hidden;
+}
+/* 顶部一条 2px 青色渐变线：给「池子」一个视觉锚点 */
+.qw-pool::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--lab-primary), transparent 70%);
+  opacity: 0.35;
+}
+.qw-pool:hover {
+  background: var(--lab-surface);
+  border-color: var(--lab-border-strong);
+  box-shadow: var(--lab-shadow-card);
+  transform: translateY(-1px);
+}
+.qw-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.qw-pool-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--lab-text-mute);
+  letter-spacing: 0.4px;
+}
+.qw-pool-value {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--lab-text);
+  line-height: 1.25;
+  letter-spacing: -0.4px;
+}
+.qw-pool-cap {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--lab-text-mute);
+}
+.qw-pool-sub {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--lab-text-mute);
+  line-height: 1.6;
+}
+.qw-mini {
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 6px;
+  margin: 0;
+}
+
+/* ============================================================
+   通用组件打磨（AntD 全局细节）
+   ============================================================ */
+
+/* Tabs：选中态加粗并带底部滑动条 */
+.ant-tabs-tab {
+  transition: color 0.2s ease;
+}
+.ant-tabs-tab:hover {
+  color: var(--lab-primary);
+}
+/* 页签底部的活动条换成信号色（AntD 默认蓝在青色体系里是外来色） */
+.ant-tabs-ink-bar {
+  background: var(--lab-primary) !important;
+}
+
+/* ---------- 浮层：与卡片同一套外壳语言 ----------
+   Select 下拉、DatePicker、Message、Popconfirm 都浮在内容之上，
+   默认样式（无描边、浅圆角、软阴影）与自绘卡片脱节。
+   统一成「白面 + 细描边 + 卡片级圆角 + 硬一点阴影」的层级语言。 */
+.ant-select-dropdown,
+.ant-picker-dropdown .ant-picker-panel-container {
+  border-radius: var(--lab-radius-sm) !important;
+  border: 1px solid var(--lab-border-strong);
+  box-shadow: var(--lab-shadow-hover) !important;
+  padding: 4px;
+}
+.ant-select-dropdown .ant-select-item {
+  border-radius: 7px;
+  margin: 1px 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: var(--lab-primary-dim) !important;
+  color: var(--lab-primary) !important;
+  font-weight: 600;
+}
+.ant-message-notice-content {
+  border-radius: var(--lab-radius-sm) !important;
+  border: 1px solid var(--lab-border-strong);
+  box-shadow: var(--lab-shadow-hover) !important;
+  padding: 9px 16px;
+}
+.ant-picker-panel {
+  border-radius: var(--lab-radius-sm);
+}
+.ant-picker-cell-selected .ant-picker-cell-inner,
+.ant-picker-cell-in-view.ant-picker-cell-selected .ant-picker-cell-inner {
+  background: var(--lab-primary);
+}
+
+/* Switch：打开时用信号色 */
+.ant-switch.ant-switch-checked {
+  background: var(--lab-primary);
+}
+
+/* Tooltip：与图表 tooltip 同一套外壳 */
+.ant-tooltip .ant-tooltip-inner {
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* Popover / Popconfirm：圆角与阴影对齐卡片 */
+.ant-popover .ant-popover-inner {
+  border-radius: var(--lab-radius-sm);
+  box-shadow: var(--lab-shadow-hover);
+}
+
+/* Pagination：选中页用信号色描边 */
+.ant-pagination .ant-pagination-item-active {
+  border-color: var(--lab-primary);
+  font-weight: 600;
+}
+.ant-pagination .ant-pagination-item {
+  border-radius: 8px;
+}
+
+/* Skeleton：加载占位更柔和 */
+.ant-skeleton .ant-skeleton-content .ant-skeleton-title,
+.ant-skeleton .ant-skeleton-content .ant-skeleton-paragraph > li {
+  border-radius: 6px;
+}
+
+/* Badge：计数徽标对齐信号色体系 */
+.ant-badge .ant-badge-count {
+  box-shadow: none;
+}
+
+/* Radio 按钮组：选中态走信号色底，与主按钮一致。
+   积分明细页的「查看账号」切换器在用 */
+.ant-radio-button-wrapper:first-child {
+  border-radius: var(--lab-radius-sm) 0 0 var(--lab-radius-sm);
+}
+.ant-radio-button-wrapper:last-child {
+  border-radius: 0 var(--lab-radius-sm) var(--lab-radius-sm) 0;
+}
+.ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  color: var(--lab-primary) !important;
+}
+
+/* 描述列表的 label 单元格宽度更紧凑 */
+.ant-descriptions-bordered .ant-descriptions-item-label,
+.ant-descriptions-bordered .ant-descriptions-item-content {
+  padding: 10px 14px !important;
+}
+
+/* 行内代码：说明文字里的环境变量、模型前缀等。
+   默认 <code> 在 AntD 下无样式，与正文混在一起看不出是可复制的字面值 */
+code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--lab-surface-3);
+  border: 1px solid var(--lab-border);
+  font-family: var(--lab-mono);
+  font-size: 11.5px;
+  color: var(--lab-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 卡片内小节标题行：标题 + 右侧操作（KeysView 等多个页面共用） */
+.card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+/* ============================================================
+   移动端与窄屏全局响应式修复（<= 768px）
+   解决：表格多列挤成竖排一字一行、卡片/弹窗溢出屏幕、顶栏与操作栏错位
+   ============================================================ */
+.ant-table-wrapper {
+  max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  /* 所有表格容器在手机端开启横向平滑滑动，保持正常列宽不挤压成竖条 */
+  .ant-table-wrapper,
+  .ant-table-container,
+  .ant-table-content,
+  .ant-table-body {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ant-table-content > table,
+  .ant-table-body > table {
+    min-width: 640px;
+  }
+
+  /* 卡片内边距收紧，标题栏与 extra 操作区允许自动换行 */
+  .ant-card .ant-card-body {
+    padding: 14px 12px !important;
+  }
+  .ant-card .ant-card-head {
+    padding: 0 12px !important;
+    min-height: 44px;
+  }
+  .ant-card .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 0;
+  }
+  .ant-card .ant-card-extra {
+    margin-inline-start: 0 !important;
+    padding: 4px 0 !important;
+  }
+
+  /* 页头与操作按钮组在手机端自动折行 */
+  .page {
+    gap: 12px;
+  }
+  .page-head {
+    gap: 10px;
+  }
+  .page-head h2 {
+    font-size: 17px;
+  }
+  .page-head .actions,
+  .card-head-row .ant-space,
+  .ant-card-extra .ant-space {
+    flex-wrap: wrap !important;
+  }
+
+  /* 弹窗宽度限制在视口内，防止固定 width="560" 撑出屏幕 */
+  .ant-modal {
+    max-width: calc(100vw - 20px) !important;
+    margin: 10px auto !important;
+    top: 16px !important;
+  }
+  .ant-modal .ant-modal-content {
+    padding: 16px 14px !important;
+  }
+
+  /* 描述列表与长文本折行 */
+  .ant-descriptions-bordered .ant-descriptions-item-label,
+  .ant-descriptions-bordered .ant-descriptions-item-content {
+    padding: 8px 10px !important;
+    word-break: break-word;
+  }
+
+  /* 趋势图与积分池卡片在窄屏适度紧凑 */
+  .qw-pool {
+    padding: 12px;
+  }
+  .qw-pool-value {
+    font-size: 18px;
+  }
+}
+

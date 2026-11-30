@@ -1,0 +1,37 @@
+# ---- 运行时状态（真实凭证，绝不入库）----
+# data/ 里有 keys.json（明文 API Key）、web-accounts.json（百度 cookie）、
+# admin-users.json / admin.secret（管理员口令哈希与签名密钥）、
+# requests.jsonl（请求埋点含账号名）——全部是真凭证，禁止提交。
+data/
+.backup-stable-*/
+
+# ---- 依赖 ----
+node_modules/
+web/node_modules/
+.pnpm-store/
+
+# ---- 构建产物 ----
+web/dist/
+vendor/api/web/dist/
+
+# ---- 日志 / 本地运行产物 ----
+logs/
+*.log
+*.err
+.runlogs/
+
+# ---- 本地安装目录 / 临时 ----
+.local/
+.api/
+
+# ---- OS ----
+Thumbs.db
+.DS_Store
+
+# ---- 本地编辑备份 ----
+*.bak-[0-9]*
+
+# ---- 本地改名备份 / 临时工具 ----
+.rename-backup/
+.rename-tool.mjs
+.pack-zip.ps1

@@ -1,0 +1,591 @@
+<template>
+  <a-layout class="min-h-screen lab-shell">
+    <div v-if="isMobile && !collapsed" class="mobile-sider-mask" @click="collapsed = true" />
+    <a-layout-sider
+      v-model:collapsed="collapsed"
+      collapsible
+      :width="216"
+      :collapsed-width="isMobile ? 0 : 80"
+      :trigger="isMobile ? null : undefined"
+      breakpoint="md"
+      class="lab-sider"
+      :class="{ 'is-mobile': isMobile }"
+      @breakpoint="onBreakpoint"
+    >
+      <div class="lab-logo">
+        <span class="logo-mark"><AppLogo :size="38" /></span>
+        <span v-if="!collapsed" class="logo-text">飞星阁<span class="logo-accent">控制台</span></span>
+      </div>
+      <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
+        <a-menu-item v-if="showMenu('dashboard')" key="dashboard">
+          <template #icon><DashboardOutlined /></template>
+          <span>仪表盘</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('chatlab')" key="chatlab">
+          <template #icon><CommentOutlined /></template>
+          <span>聊天测试台</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('usage')" key="usage">
+          <template #icon><BarChartOutlined /></template>
+          <span>用量统计</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('reqlogs')" key="reqlogs">
+          <template #icon><FileTextOutlined /></template>
+          <span>请求日志</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('models')" key="models">
+          <template #icon><DeploymentUnitOutlined /></template>
+          <span>模型管理</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('keys')" key="keys">
+          <template #icon><KeyOutlined /></template>
+          <span>API Key</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('account')" key="account">
+          <template #icon><UserOutlined /></template>
+          <span>登录态</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('points')" key="points">
+          <template #icon><WalletOutlined /></template>
+          <span>积分明细</span>
+        </a-menu-item>
+        <a-menu-item v-if="showMenu('web-accounts')" key="web-accounts">
+          <template #icon><TeamOutlined /></template>
+          <a-badge :count="accountAlerts" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
+            <span>账号管理</span>
+          </a-badge>
+        </a-menu-item>
+        <!-- TRAE 运行策略：写运行期配置，admin 专属、与通道无关 -->
+        <a-menu-item v-if="isAdmin" key="trae-runtime">
+          <template #icon><ControlOutlined /></template>
+          <span>运行策略</span>
+        </a-menu-item>
+        <!-- 运行日志：进程 console，admin 专属 -->
+        <a-menu-item v-if="isAdmin" key="logs">
+          <template #icon><CodeOutlined /></template>
+          <span>运行日志</span>
+        </a-menu-item>
+        <!-- 运维告警：viewer 也能看（阈值只读禁用），写由服务端拦 -->
+        <a-menu-item v-if="showMenu('alerts')" key="alerts">
+          <template #icon><AlertOutlined /></template>
+          <a-badge :count="activeAlertCount" :show-zero="false" :offset="[10, 0]" :number-style="badgeStyle">
+            <span>运维告警</span>
+          </a-badge>
+        </a-menu-item>
+        <!-- 接入配置：写本机 Claude Code / Codex 配置，admin 专属、与通道无关，
+             不走 menuKeys 的通道白名单 -->
+        <a-menu-item v-if="isAdmin" key="setup">
+          <template #icon><ApiOutlined /></template>
+          <span>接入配置</span>
+        </a-menu-item>
+        <!-- 账户管理只对 admin 有意义（viewer 是只读角色），且与通道无关，
+             不走 menuKeys 的通道白名单 -->
+        <a-menu-item v-if="isAdmin" key="users">
+          <template #icon><UsergroupAddOutlined /></template>
+          <span>账户管理</span>
+        </a-menu-item>
+      </a-menu>
+    </a-layout-sider>
+    <a-layout class="lab-main">
+      <a-layout-header class="lab-header">
+        <!-- 顶栏放面包屑而不是重复页名：页内已有大标题（PageHeader），
+             两处都写会并排出现两个同名标题；写成「控制台 / 页面」则读作
+             导航位置，同时补上侧边栏折叠后丢失的上下文 -->
+        <div class="lab-left">
+          <button
+            v-if="isMobile"
+            type="button"
+            class="mobile-menu-btn"
+            aria-label="切换菜单"
+            @click="collapsed = !collapsed"
+          >
+            <MenuUnfoldOutlined v-if="collapsed" />
+            <MenuFoldOutlined v-else />
+          </button>
+          <!-- 通道切换器放顶栏而不是侧栏：侧栏可折叠，折叠后它会消失，
+               而「当前在看哪个通道」是全局上下文，任何时候都不该丢。
+               顶栏是 sticky 的，滚动时始终可见。 -->
+          <div class="ch-switch">
+            <button
+              v-for="c in CHANNELS"
+              :key="c.id"
+              class="ch-btn"
+              :class="{ on: channelStore.current === c.id }"
+              :title="titleFor(c.id)"
+              @click="onChannel(c.id)"
+            >
+              <span class="ch-dot" :class="dotClass(c.id)" />
+              {{ c.label }}
+            </button>
+          </div>
+          <!-- 区域切换器（2026-11-03）：TRAE/Qoder 有国内、国际两套独立账号，
+               页面按区域整体切换——这是「两个不同的页面」，不是一页里打标签。
+               纯国内通道（搭子/千问）没有区域概念，切换器隐藏 -->
+          <div v-if="regionVisible" class="ch-switch region-switch">
+            <button
+              class="ch-btn region-btn"
+              :class="{ on: regionStore.current === 'cn' }"
+              @click="regionStore.set('cn')"
+            >
+              国内版
+            </button>
+            <button
+              class="ch-btn region-btn intl"
+              :class="{ on: regionStore.current === 'intl' }"
+              @click="regionStore.set('intl')"
+            >
+              国际版
+            </button>
+          </div>
+          <div class="lab-crumb">
+            <span class="crumb-root">控制台</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-cur">{{ currentTitle }}</span>
+          </div>
+        </div>
+        <a-space :size="10">
+          <a-tag class="user-tag">{{ auth.user?.username }}</a-tag>
+          <a-button size="small" class="ghost-btn" @click="onLogout">退出</a-button>
+        </a-space>
+      </a-layout-header>
+      <a-layout-content class="lab-content">
+        <router-view />
+      </a-layout-content>
+    </a-layout>
+  </a-layout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, MenuUnfoldOutlined, MenuFoldOutlined } from '@ant-design/icons-vue'
+import AppLogo from '@/components/AppLogo.vue'
+import client from '@/api/client'
+import { auth, isAdmin } from '@/stores/auth'
+import { channelStore, CHANNELS } from '@/stores/channel'
+import { regionStore, hasRegion } from '@/stores/region'
+
+const collapsed = ref(false)
+const isMobile = ref(false)
+const router = useRouter()
+const route = useRoute()
+
+function onBreakpoint(broken: boolean) {
+  isMobile.value = broken
+  if (broken) collapsed.value = true
+}
+
+// 侧栏角标（调研 P1-10）：TRAE /status 的 alerts 是账号健康跨页汇总，
+// 只在 TRAE 通道视图下取——其他通道的账号结构不同，硬套会报不存在的故障。
+// 角标颜色橙=待办，0 不显示；viewer 也能看（只读状态，不是配置）。
+const accountAlerts = ref(0)
+const badgeStyle = { backgroundColor: '#d97706', boxShadow: 'none' }
+async function loadAccountAlerts() {
+  if (channelStore.current !== 'traework') { accountAlerts.value = 0; return }
+  try {
+    const { data } = await client.get('/traework/status')
+    const a = data.alerts || {}
+    accountAlerts.value = (a.needRelogin || 0) + (a.exhausted || 0) + (a.disabled || 0)
+  } catch { accountAlerts.value = 0 }
+}
+
+// 运维告警角标：未恢复的告警数。与账号角标分开——这个是通道无关的运维面，
+// 通道无关所以不随顶栏切换器变化，只在进页面/手动刷新时更新。
+const activeAlertCount = ref(0)
+async function loadAlertCount() {
+  try {
+    const { data } = await client.get('/alerts')
+    // 只数 actionable（warn/crit）：info 级的「非工作时段请求」深夜自己用一下
+    // 就会命中，计入角标会让红灯天天常亮，等于把人训练成忽略告警。
+    activeAlertCount.value = Array.isArray(data.actionable) ? data.actionable.length : 0
+  } catch { activeAlertCount.value = 0 }
+}
+
+// 区域切换器只在有区域概念的通道显示（TRAE / Qoder）
+const regionVisible = computed(() => hasRegion())
+
+// 选中态跟着路由走，否则点进模型管理后侧边栏仍高亮仪表盘
+const selectedKeys = computed(() => [String(route.meta.key || 'dashboard')])
+// 面包屑当前段：取自路由 meta，避免顶栏与页内标题各写一份文案
+const currentTitle = computed(() => String(route.meta.title || '仪表盘'))
+
+// 菜单按通道过滤：搭子有账号池/积分/密钥，千问没有——与其让用户点进去
+// 看到一片空，不如直接隐藏。白名单定义在 stores/channel.ts。
+function showMenu(key: string): boolean {
+  return (channelStore.menuKeys() as readonly string[]).includes(key)
+}
+
+// 切通道时若当前页在新通道里不存在，回仪表盘——否则会停在一个
+// 已被隐藏的页面（菜单里没有入口，用户退不出去）。
+function onChannel(id: string) {
+  channelStore.set(id)
+  const key = String(route.meta.key || 'dashboard')
+  if (!showMenu(key)) router.push('/')
+}
+
+function titleFor(id: string): string {
+  const i = channelStore.infos[id]
+  if (!i) return ''
+  if (!i.ready) {
+    // 桌面凭证失效但网页池可用 → 请求仍能成功（走回落），不是「不可用」。
+    // 与模型管理页「凭证来源」的三分支判定同口径。
+    if (i.fallback?.available) return '桌面凭证失效 · 网页凭证回落中'
+    return i.error || '不可用'
+  }
+  if (i.kind === 'direct') {
+    // 千问的签名方式有 local / wasm 两种（默认 local，不需要客户端）；
+    // Qoder/TRAE 没有这个概念，对它们显示「签名未知」是凭空报一个不存在的故障。
+    const bits = ['直连']
+    if (i.wasm) bits.push(`签名 ${i.wasm}`)
+    if (i.accounts != null && i.accounts > 0) bits.push(`${i.accounts} 个账号`)
+    if (i.account) bits.push(i.account)
+    if (i.refreshExpired) bits.push('refresh token 已过期，需重新登录')
+    return bits.join(' · ')
+  }
+  return `端口 ${i.port || '—'}` + (i.managed ? ' · 自托管' : '')
+}
+
+// 状态点：绿=就绪，黄=登录态将失效 / 桌面凭证失效但网页池回落可用（请求仍通），红=真不可用，灰=未知
+function dotClass(id: string): string {
+  const i = channelStore.infos[id]
+  if (!i) return 'unknown'
+  if (!i.ready) return i.fallback?.available ? 'warn' : 'bad'
+  if (i.refreshExpired) return 'warn'
+  return 'ok'
+}
+
+function onMenu({ key }: { key: string }) {
+  router.push(key === 'dashboard' ? '/' : `/${key}`)
+  if (isMobile.value) collapsed.value = true
+}
+
+async function onLogout() {
+  await auth.logout()
+  router.push('/login')
+}
+
+// URL 参数直达通道/区域视图（?channel=workbuddy&region=cn）：让「某通道某
+// 区域的管理视图」可以被链接分享、被书签直达，也让自动化走查不必依赖点击
+// 顶栏切换器。只认合法值，非法参数静默忽略（不报错——URL 是数据不是指令）。
+onMounted(() => {
+  try {
+    const q = new URLSearchParams(window.location.search)
+    const ch = q.get('channel')
+    if (ch && CHANNELS.some((c) => c.id === ch)) channelStore.set(ch)
+    const rg = q.get('region')
+    if (rg === 'cn' || rg === 'intl') regionStore.set(rg)
+  } catch { /* URL 解析失败不影响进入默认视图 */ }
+  channelStore.load()
+  loadAccountAlerts()
+  loadAlertCount()
+})
+// 切通道时角标跟着换（TRAE 之外恒 0），切区域时 TRAE 账号集合也会变
+watch(() => channelStore.current, () => { loadAccountAlerts() })
+// 区域切换（顶栏国内版/国际版）：通道状态卡按区域重报（accounts 数与当前
+// 账号都按区域过滤），不重拉会显示上一个区域的数字
+watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts() })
+</script>
+
+<style scoped>
+.lab-shell {
+  background: transparent;
+}
+.lab-main {
+  min-width: 0;
+  flex: 1;
+  overflow-x: hidden;
+}
+
+/* 移动端抽屉遮罩与侧栏浮层 */
+.mobile-sider-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+  z-index: 95;
+}
+.lab-sider.is-mobile {
+  position: fixed !important;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 100;
+  height: 100vh;
+  overflow-y: auto;
+  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.18);
+}
+.mobile-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--lab-border-strong);
+  background: var(--lab-surface);
+  color: var(--lab-text);
+  font-size: 15px;
+  flex: none;
+  cursor: pointer;
+}
+
+/* 侧栏：比内容区再深一档灰，靠明度分层而不是靠边框 */
+.lab-sider {
+  background: #edf1f6 !important;
+  border-right: 1px solid var(--lab-border);
+}
+.lab-sider :deep(.ant-layout-sider-trigger) {
+  background: #e4e9f0;
+  border-top: 1px solid var(--lab-border);
+  color: var(--lab-text-mute);
+}
+.lab-logo {
+  height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--lab-border);
+}
+/* 折叠后侧栏只剩 80px，18px 的左内边距会让标记明显偏左。
+   .ant-layout-sider-collapsed 是 AntD 折叠时加在 sider 根元素上的类 */
+.lab-sider.ant-layout-sider-collapsed .lab-logo {
+  padding: 0;
+  justify-content: center;
+}
+.logo-mark {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+}
+.logo-mark:hover {
+  transform: translateY(-1px);
+}
+.logo-text {
+  font-family: var(--lab-display);
+  color: var(--lab-text);
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.6px;
+  white-space: nowrap;
+}
+.logo-accent {
+  color: var(--lab-primary);
+  margin-left: 3px;
+}
+.lab-sider :deep(.ant-menu) {
+  background: transparent;
+  border-inline-end: none !important;
+  padding: 10px 10px 0;
+}
+.lab-sider :deep(.ant-menu-item) {
+  border-radius: 9px;
+  margin: 2px 0;
+  height: 40px;
+  line-height: 40px;
+  font-size: 13px;
+  position: relative;
+}
+.lab-sider :deep(.ant-menu-item-selected) {
+  background: var(--lab-primary-dim) !important;
+  color: var(--lab-primary) !important;
+  font-weight: 600;
+}
+/* 选中态左侧的信号条：比整行高亮更克制，也和「控制台」的语义一致 */
+.lab-sider :deep(.ant-menu-item-selected)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: var(--lab-primary);
+  box-shadow: 0 0 8px rgba(61, 95, 224, 0.5);
+}
+.lab-sider :deep(.ant-menu-item-selected .anticon) {
+  color: var(--lab-primary);
+}
+
+/* 顶栏左区：切换器 + 面包屑 */
+.lab-left {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+.ch-switch {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--lab-surface-2);
+  border: 1px solid var(--lab-border);
+}
+.ch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--lab-text-sub);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+.ch-btn:hover {
+  color: var(--lab-text);
+  background: rgba(15, 23, 42, 0.04);
+}
+.ch-btn.on {
+  background: var(--lab-primary-dim);
+  color: var(--lab-primary);
+  font-weight: 600;
+}
+/* 区域切换器：与通道切换器同构但视觉上低一档（它是通道内的二级维度），
+   国际版选中态用紫色——与账号卡「国际」徽标同色系，两处看到的是同一个语义 */
+.region-switch {
+  padding: 2px;
+}
+.region-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.region-btn.intl.on {
+  background: rgba(147, 51, 234, 0.14);
+  color: #c084fc;
+}
+.ch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.ch-dot.ok {
+  background: var(--lab-ok);
+  box-shadow: 0 0 6px rgba(5, 150, 105, 0.5);
+}
+.ch-dot.warn {
+  background: var(--lab-warn);
+  box-shadow: 0 0 6px rgba(217, 119, 6, 0.5);
+}
+.ch-dot.bad {
+  background: var(--lab-danger);
+  box-shadow: 0 0 6px rgba(220, 38, 38, 0.5);
+}
+.ch-dot.unknown {
+  background: var(--lab-text-mute);
+}
+
+/* 顶栏：半透明 + 毛玻璃，滚动时内容从下面透出来 */
+.lab-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  height: 58px;
+  line-height: 58px;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--lab-border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.lab-crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.crumb-root {
+  color: var(--lab-text-mute);
+}
+.crumb-sep {
+  color: #b6c0cd;
+}
+.crumb-cur {
+  color: var(--lab-text);
+  font-weight: 600;
+  font-family: var(--lab-display);
+  letter-spacing: 0.3px;
+}
+.user-tag {
+  border-radius: 999px;
+  padding: 2px 12px;
+  background: var(--lab-primary-dim);
+  border-color: var(--lab-primary-line);
+  color: var(--lab-primary);
+  font-family: var(--lab-mono);
+  font-size: 11.5px;
+}
+
+/* 内容区：给页面留一致的呼吸空间。宽屏上加大上边距，
+   让 sticky 顶栏与首个卡片之间有一段明确的空气 */
+.lab-content {
+  margin: 20px;
+}
+@media (min-width: 1440px) {
+  .lab-content {
+    margin: 24px 28px 28px;
+  }
+}
+
+/* 窄屏与手机端适配：顶栏自动折行、通道栏可横向滑动，内容不溢出屏幕 */
+@media (max-width: 900px) {
+  .lab-header {
+    height: auto;
+    min-height: 52px;
+    line-height: 1.4;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .lab-left {
+    flex-wrap: wrap;
+    gap: 8px;
+    flex: 1 1 auto;
+    max-width: 100%;
+  }
+  .ch-switch {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .ch-switch::-webkit-scrollbar {
+    display: none;
+  }
+  .crumb-root,
+  .crumb-sep {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .lab-content {
+    margin: 10px;
+  }
+  .ch-btn {
+    padding: 0 9px;
+    font-size: 12px;
+    height: 26px;
+  }
+  .user-tag {
+    display: none;
+  }
+}
+
+</style>

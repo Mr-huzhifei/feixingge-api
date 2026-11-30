@@ -1,0 +1,17 @@
+{
+  "name": "api-installer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One-click installer for api (Baidu DuMate -> OpenAI compatible gateway)",
+  "author": "huzf",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "login": "node scripts/login.mjs",
+    "configure": "node scripts/configure.mjs",
+    "accounts": "node scripts/accounts.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
