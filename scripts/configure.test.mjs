@@ -70,6 +70,7 @@ test('Codex provider settings migrate old installer block and refresh credential
     'base_url = "http://old.example/v1"',
     'wire_api = "responses"',
     'requires_openai_auth = true',
+    'custom_timeout_ms = 45000',
     '# <<< api (installer) <<<',
     '',
     '[other]',
@@ -86,7 +87,7 @@ test('Codex provider settings migrate old installer block and refresh credential
   assert.doesNotMatch(text, /api \(installer\)/);
   const firstTable = text.search(/^\s*\[/m);
   assert.match(text.slice(0, firstTable), /^model_provider = "dumate"$/m);
-  assert.match(text, /^\[model_providers\.dumate\]\nname = "DuMate local proxy"\nbase_url = "http:\/\/127\.0\.0\.1:9180\/v1"\nwire_api = "responses"\nrequires_openai_auth = true\nexperimental_bearer_token = "rotated-key"$/m);
+  assert.match(text, /^\[model_providers\.dumate\]\nname = "DuMate local proxy"\nbase_url = "http:\/\/127\.0\.0\.1:9180\/v1"\nwire_api = "responses"\nrequires_openai_auth = true\ncustom_timeout_ms = 45000\nexperimental_bearer_token = "rotated-key"$/m);
   assert.match(text, /^\[profiles\.dev\]\nmodel_provider = "profile-provider"$/m);
   assert.match(text, /^\[other\]\nenabled = true$/m);
 });

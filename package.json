@@ -10,7 +10,8 @@
     "login": "node scripts/login.mjs",
     "configure": "node scripts/configure.mjs",
     "configure:test": "node --test scripts/configure.test.mjs",
-    "accounts": "node scripts/accounts.mjs"
+    "accounts": "node scripts/accounts.mjs",
+    "test": "node --test scripts/configure.test.mjs scripts/accounts.test.mjs"
   },
   "engines": {
     "node": ">=18"

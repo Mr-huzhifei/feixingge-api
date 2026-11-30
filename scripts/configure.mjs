@@ -158,11 +158,14 @@ function configCodex(creds) {
 
   // Older installer versions appended a marked block at EOF, where the root
   // model_provider assignment could accidentally land inside the last table.
+  // Remove only the markers and that managed key; preserve any user settings
+  // that were added inside the old block.
   let insideBlock = false;
   lines = lines.filter((line) => {
     if (line.trim() === '# >>> api (installer) >>>') { insideBlock = true; return false; }
     if (line.trim() === '# <<< api (installer) <<<') { insideBlock = false; return false; }
-    return !insideBlock;
+    if (insideBlock && /^\s*model_provider\s*=/.test(line)) return false;
+    return true;
   });
   if (insideBlock) fail(`${file} 中 installer 配置块缺少结束标记，已停止以免破坏配置`);
 
