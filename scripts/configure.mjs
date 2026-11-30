@@ -14,8 +14,17 @@ function parseArgs(argv) {
   const out = { dir: defaultInstallDir(), target: 'all' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dir') out.dir = path.resolve(argv[++i]);
-    else if (a === '--target') out.target = String(argv[++i]).toLowerCase();
+    if (a === '--dir' || a === '--target') {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) fail(`${a} 需要一个值`);
+      if (a === '--dir') out.dir = path.resolve(value);
+      else out.target = value.toLowerCase();
+    } else {
+      fail(`未知参数：${a}`);
+    }
+  }
+  if (!['all', 'codebuddy', 'claude', 'codex', 'none'].includes(out.target)) {
+    fail(`未知配置目标：${out.target}（可选：all、codebuddy、claude、codex、none）`);
   }
   return out;
 }
@@ -103,28 +112,76 @@ function configClaude(creds) {
 }
 
 // ---------- Codex ----------
+function upsertTomlSetting(lines, sectionName, key, tomlValue) {
+  const setting = `${key} = ${tomlValue}`;
+  let sectionStart = -1;
+  let sectionEnd = lines.length;
+
+  if (sectionName === '') {
+    sectionStart = -1;
+    const firstTable = lines.findIndex((line) => /^\s*\[[^\]]+\]/.test(line));
+    if (firstTable >= 0) sectionEnd = firstTable;
+  } else {
+    sectionStart = lines.findIndex((line) => {
+      const header = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+      return header && header[1].trim() === sectionName;
+    });
+    if (sectionStart >= 0) {
+      for (let i = sectionStart + 1; i < lines.length; i++) {
+        if (/^\s*\[[^\]]+\]/.test(lines[i])) { sectionEnd = i; break; }
+      }
+    }
+  }
+
+  if (sectionStart < 0 && sectionName !== '') {
+    if (lines.length && lines[lines.length - 1] !== '') lines.push('');
+    lines.push(`[${sectionName}]`, setting);
+    return;
+  }
+
+  const start = sectionStart < 0 ? 0 : sectionStart + 1;
+  for (let i = start; i < sectionEnd; i++) {
+    if (new RegExp(`^\\s*${key}\\s*=`).test(lines[i])) {
+      lines[i] = setting;
+      return;
+    }
+  }
+  let insertAt = sectionEnd;
+  while (insertAt > start && lines[insertAt - 1] === '') insertAt--;
+  lines.splice(insertAt, 0, setting);
+}
+
 function configCodex(creds) {
   const file = path.join(os.homedir(), '.codex', 'config.toml');
-  const block = [
-    '',
-    '# >>> api (installer) >>>',
-    'model_provider = "dumate"',
-    '[model_providers.dumate]',
-    'name = "DuMate local proxy"',
-    `base_url = "${creds.baseUrl}/v1"`,
-    'wire_api = "responses"',
-    'requires_openai_auth = true',
-    '# <<< api (installer) <<<',
-    '',
-  ].join('\n');
+  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^﻿/, '') : '';
+  let lines = text.split(/\r?\n/);
 
-  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (/api \(installer\)/.test(text)) {
-    return { file, skipped: '已存在 api 配置块，未重复写入' };
+  // Older installer versions appended a marked block at EOF, where the root
+  // model_provider assignment could accidentally land inside the last table.
+  let insideBlock = false;
+  lines = lines.filter((line) => {
+    if (line.trim() === '# >>> api (installer) >>>') { insideBlock = true; return false; }
+    if (line.trim() === '# <<< api (installer) <<<') { insideBlock = false; return false; }
+    return !insideBlock;
+  });
+  if (insideBlock) fail(`${file} 中 installer 配置块缺少结束标记，已停止以免破坏配置`);
+
+  const before = lines.join('\n');
+  upsertTomlSetting(lines, '', 'model_provider', '"dumate"');
+  upsertTomlSetting(lines, 'model_providers.dumate', 'name', '"DuMate local proxy"');
+  upsertTomlSetting(lines, 'model_providers.dumate', 'base_url', JSON.stringify(`${creds.baseUrl}/v1`));
+  upsertTomlSetting(lines, 'model_providers.dumate', 'wire_api', '"responses"');
+  upsertTomlSetting(lines, 'model_providers.dumate', 'requires_openai_auth', 'true');
+  upsertTomlSetting(lines, 'model_providers.dumate', 'experimental_bearer_token', JSON.stringify(creds.apiKey));
+
+  let updated = lines.join('\n');
+  if (updated && !updated.endsWith('\n')) updated += '\n';
+  if (updated === text || (updated === before && before === text)) {
+    return { file, skipped: 'Codex 配置已是最新，未改动' };
   }
   const bak = backup(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text + block, 'utf8');
+  fs.writeFileSync(file, updated, 'utf8');
   return { file, backup: bak };
 }
 
