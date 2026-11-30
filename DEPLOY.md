@@ -250,13 +250,24 @@ docker compose up -d --build      # 更新镜像后重建
 | 现象 | 处理 |
 |---|---|
 | 域名 502 | 容器没起来：`docker compose ps` + `docker logs feixingge` |
-| 控制台能开但登录 401 | 密码不对；`docker compose exec feixingge node src/admin/server.js --reset-admin --password=新密码` |
+| 控制台能开但登录 401 | 密码不对；按下方「忘记管理员密码」操作重置 |
 | 模型请求 401 | API Key 没配对；控制台「API Key」页查看/复制 |
 | 模型请求 503（dumate） | 网页账号池没号或 cookie 过期，见第三节 |
 | 流式回复卡住/一次性吐出 | 反代没关 `proxy_buffering`，见 4.2 |
 | 搭子通道频繁冷却 | 百度异地风控，见第三节 |
 | 端口冲突 | 改 `.env` 加 `GATEWAY_PORT` / `ADMIN_PORT`，同步改 compose 的 `ports` 和宝塔反代目标 |
 | 构建很慢/超时 | 用 `--build-arg NPM_REGISTRY=https://registry.npmmirror.com` |
+
+### 忘记管理员密码（Docker）
+
+在 `docker-compose.yml` 所在目录（即 `docker compose` 项目目录）运行：
+
+```bash
+docker compose exec -T -w /app -e DUMATE_ADMIN_DATA=/app/data feixingge \
+  node -p 'require("./src/admin/auth").resetAdminPassword()'
+```
+
+终端会打印一次新生成的密码；用用户名 `huzf` 和该密码登录控制台。该命令直接更新持久化卷 `./data/admin-users.json`，不会启动第二个管理端或重启容器；旧登录会话会失效，API Key 和上游账号登录态不受影响。请妥善保存新密码，避免把密码贴到聊天、工单或日志中。
 
 ---
 
