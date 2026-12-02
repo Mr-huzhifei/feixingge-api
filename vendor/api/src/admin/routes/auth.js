@@ -1,10 +1,10 @@
 // src/admin/routes/auth.js - 登录 / 登出 / 当前用户 / 多账户管理 / 踢会话
 const crypto = require('crypto');
 const auth = require('../auth');
-const { clientIP } = require('../iputil');
+const { clientIP, isHttps } = require('../iputil');
 const { sendJSON } = require('../router');
 
-function setSessionCookie(res, token) {
+function setSessionCookie(res, token, req) {
   const parts = [
     `${auth.COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -14,7 +14,9 @@ function setSessionCookie(res, token) {
   ];
   // Secure 只在 https 下置位：管理端跑在 127.0.0.1 明文 http，
   // 加了浏览器会直接丢弃 cookie，表现为「登录成功但一刷新就掉线」。
-  if (process.env.DUMATE_ADMIN_SECURE_COOKIE === '1') parts.push('Secure');
+  // 显式 DUMATE_ADMIN_SECURE_COOKIE=1 强制；否则可信反代声明了
+  // X-Forwarded-Proto: https（需 DUMATE_TRUST_PROXY=1）时自动置位。
+  if (process.env.DUMATE_ADMIN_SECURE_COOKIE === '1' || (req && isHttps(req))) parts.push('Secure');
   const existing = res.getHeader('Set-Cookie');
   const value = parts.join('; ');
   res.setHeader('Set-Cookie', existing ? [].concat(existing, value) : value);
@@ -70,7 +72,7 @@ const routes = [
 
       auth.clearFail(ip, username);
       const token = auth.issueToken(user.username, user.role);
-      setSessionCookie(res, token);
+      setSessionCookie(res, token, req);
       auth.audit(user.username, 'login', '', `ip=${ip}`);
       return sendJSON(res, 200, { username: user.username, role: user.role });
     },

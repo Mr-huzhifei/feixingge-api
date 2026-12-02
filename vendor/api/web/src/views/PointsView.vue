@@ -1146,6 +1146,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { themeStore } from '@/stores/theme'
 import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
@@ -1793,6 +1794,9 @@ watch([current, recentDaily], async () => {
 }, { deep: false })
 
 function onResize() { grantChart?.resize() }
+const unsubscribeTheme = themeStore.onChange(() => {
+  requestAnimationFrame(() => renderGrantChart())
+})
 
 // 操作流水只在搭子通道有意义（签到/抽奖/任务是网页端独有），
 // 千问与 TRAE 各自的账在各自的区块里，切过去时不请求、也不渲染。
@@ -1827,6 +1831,7 @@ watch(() => channelStore.current, () => {
 })
 
 onBeforeUnmount(() => {
+  unsubscribeTheme()
   window.removeEventListener('resize', onResize)
   grantChart?.dispose()
   grantChart = null

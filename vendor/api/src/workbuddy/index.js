@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const c = require('./constants');
+const providerAbort = require('../provider-abort');
 const chat = require('./chat');
 const authStore = require('./auth');
 const models = require('./models');
@@ -375,6 +376,7 @@ function assertModelKnown(payload, model, region) {  const hit = models.cachedMo
  * @param {object} [opts] { reqId, region('intl'|'cn'|''), onAccount(name,id) }
  */
 async function send(payload, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const rawModel = payload && payload.model ? String(payload.model) : '';
   const model = rawModel.replace(/^workbuddy\//, '') || 'auto';
   const region = opts.region === 'intl' ? 'global' : (opts.region === 'cn' ? 'cn' : '');
@@ -414,12 +416,14 @@ async function send(payload, onChunk, opts = {}) {
     let auth;
     try {
       auth = await ensureFresh(sel.account);
+      providerAbort.throwIfAborted(opts.signal);
     } catch (e) {
+      channelPool.release(uid);
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       // 探针模式（opts.probe）不喂池：观测动作不把健康账号打成冷却
       if (!opts.probe) {
         channelPool.noteError(CHANNEL, sel.account.id, { status: Number(e.statusCode) || 0, message: e.message, model });
       }
-      channelPool.release(uid);
       lastErr = e;
       continue;
     }
@@ -445,6 +449,7 @@ async function send(payload, onChunk, opts = {}) {
       }
       return result;
     } catch (e) {
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       const act = errorActionOf(e);
       if (!opts.probe) {
         if (act.feed === 'model') {
@@ -535,11 +540,13 @@ async function runConversation(region, auth, payload, onChunk, model, opts = {})
 
   /** 发一轮请求并处理 HTTP 层失败（fatal / 网络 / >=400 分类） */
   const post = async (body) => {
-    const r = await chat.postStream(region, auth, body);
+    providerAbort.throwIfAborted(opts.signal);
+    const r = await chat.postStream(region, auth, body, { signal: opts.signal });
+    if (r.aborted || (opts.signal && opts.signal.aborted)) throw providerAbort.abortError(opts.signal);
     if (r.fatal) throw Object.assign(new Error(r.error), { statusCode: 502 });
     if (r.status === 0 && !r.stream) throw new Error(`workbuddy 请求失败: ${r.error || 'network'}`);
     if (r.status >= 400) {
-      const text = await readAll(r.stream);
+      const text = await readAll(r.stream, opts.signal);
       // 挑战头置前（hub #686）：APISIX 的 401 死因只在
       // `WWW-Authenticate: Bearer ..., error="invalid_token"` 里，body 可能是
       // 一页 HTML。拼进分类输入，invalid_token 随 body 判据一起可见。
@@ -584,7 +591,7 @@ async function runConversation(region, auth, payload, onChunk, model, opts = {})
         if (chunk === null) return;
         chunks.push(chunk);
         if (chunk.error && !err) err = chunk.error;
-      });
+      }, { signal: opts.signal });
       if (err) {
         const e = new Error(`workbuddy: ${err.message || JSON.stringify(err)}`);
         e.statusCode = 502;
@@ -628,7 +635,7 @@ async function runConversation(region, auth, payload, onChunk, model, opts = {})
         // 带门时交门暂扣，finish() 在收尾补发以保证顺序在 usage/finish 之后。
         if (chunk === null) { deliver('[DONE]'); return; }
         deliver(JSON.stringify(chunk));
-      });
+      }, { signal: opts.signal });
     } catch (e) {
       // 流错误同样要把「下游是否已收到输出」标出来：reasoning 是直发的，
       // 有一帧出去了就不能再换号重来（客户端会看到两段内容）。
@@ -651,15 +658,31 @@ async function runConversation(region, auth, payload, onChunk, model, opts = {})
 }
 
 /** 读整个流为文本（错误体用） */
-function readAll(stream) {
-  return new Promise((resolve) => {
+function readAll(stream, signal) {
+  providerAbort.throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
     if (!stream) return resolve('');
     const { StringDecoder } = require('string_decoder');
     const dec = new StringDecoder('utf8');
     let b = '';
+    const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
+    const onAbort = () => {
+      const err = providerAbort.abortError(signal);
+      try { stream.destroy(err); } catch (e) { /* already closed */ }
+      cleanup();
+      reject(err);
+    };
     stream.on('data', (x) => { b += dec.write(x); });
-    stream.on('end', () => resolve(b + dec.end()));
-    stream.on('error', () => resolve(b));
+    stream.on('end', () => { cleanup(); resolve(b + dec.end()); });
+    stream.on('error', (e) => {
+      cleanup();
+      if (providerAbort.isAborted(e, signal)) reject(providerAbort.abortError(signal));
+      else resolve(b);
+    });
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    }
   });
 }
 

@@ -13,6 +13,7 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { encodeFrame, encodeClose, FrameDecoder } = require('./wsframe');
+const providerAbort = require('../provider-abort');
 
 const DEFAULT_IDLE_MS = 120000;   // 读空闲：2 秒沙箱启动 vs 分钟级卡死之间的折中
 
@@ -31,10 +32,14 @@ class WsClient {
     this.closed = false;
     this.idleMs = Number(opts.idleMs) > 0 ? Number(opts.idleMs) : DEFAULT_IDLE_MS;
     this._idleTimer = null;
+    this.signal = opts.signal || null;
+    this.request = null;
+    this._abortHandler = null;
   }
 
   /** 完成升级握手。resolve 后可以 send() */
   connect() {
+    providerAbort.throwIfAborted(this.signal);
     return new Promise((resolve, reject) => {
       const key = crypto.randomBytes(16).toString('base64');
       const isTls = this.url.protocol === 'wss:';
@@ -55,11 +60,27 @@ class WsClient {
         // 这里不做重定向（upgrade 响应不会有 3xx 的正常语义）
         setHost: false,
       });
+      this.request = req;
+      const onAbort = () => {
+        const err = providerAbort.abortError(this.signal);
+        req.destroy(err);
+        this._onClose(1000);
+        reject(err);
+      };
+      this._abortHandler = onAbort;
+      if (this.signal) {
+        this.signal.addEventListener('abort', onAbort, { once: true });
+        if (this.signal.aborted) return onAbort();
+      }
       req.setTimeout(30000, () => {
+        if (this.signal) this.signal.removeEventListener('abort', onAbort);
+        this._abortHandler = null;
         req.destroy();
         reject(new Error('qwenwork ACP: websocket 握手超时'));
       });
       req.on('upgrade', (res, socket) => {
+        if (this.signal) this.signal.removeEventListener('abort', onAbort);
+        this._abortHandler = null;
         req.setTimeout(0);
         // 服务端必须回 Sec-WebSocket-Accept = base64(sha1(key + GUID))
         const expect = crypto.createHash('sha1')
@@ -77,6 +98,8 @@ class WsClient {
         resolve(this);
       });
       req.on('response', (res) => {
+        if (this.signal) this.signal.removeEventListener('abort', onAbort);
+        this._abortHandler = null;
         // 服务端拒绝升级：拿状态码如实报（401 = 凭证失效）
         let b = '';
         res.on('data', (c) => { b += c; });
@@ -87,7 +110,11 @@ class WsClient {
           reject(e);
         });
       });
-      req.on('error', reject);
+      req.on('error', (err) => {
+        if (this.signal) this.signal.removeEventListener('abort', onAbort);
+        this._abortHandler = null;
+        reject(err);
+      });
       req.end();
     });
   }
@@ -110,6 +137,8 @@ class WsClient {
     if (this.closed) return;
     this.closed = true;
     this._clearIdle();
+    if (this.signal && this._abortHandler) this.signal.removeEventListener('abort', this._abortHandler);
+    this._abortHandler = null;
     try { if (this.socket) this.socket.destroy(); } catch (e) { /* 已断 */ }
     if (this.opts.onClose) try { this.opts.onClose(code); } catch (e) { /* 回调失败不影响 */ }
   }

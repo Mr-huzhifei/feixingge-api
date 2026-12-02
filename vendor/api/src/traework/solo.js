@@ -24,6 +24,7 @@ const crypto = require('crypto');
 const https = require('https');
 const c = require('./constants');
 const { soloHeaders } = require('./headers');
+const providerAbort = require('../provider-abort');
 
 /** 端点候选链（Trae2api-cn resolve_traecode_base_urls + v2→v1 同顺序）：
  *  连接级失败才换下一家；拿到 HTTP 响应（含 4xx/5xx）交上层按状态码处置 */
@@ -185,7 +186,8 @@ function buildBody(payload, row, meta, opts = {}) {
  * X-App-Function/X-Ide-Function 头必须与它一致。返回 { stream, status, error,
  * fatal }——与 chat.postStream 的形状对齐，消费方（index.runAttempt）无感切换。
  */
-function postSoloStream(bodyJson, auth, rawChatFunction = 'solo_agent') {
+function postSoloStream(bodyJson, auth, rawChatFunction = 'solo_agent', opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   let agent = null;
   try { agent = require('../proxy-agent').getAgentFor(auth); } catch (e) {
     return Promise.resolve({ stream: null, status: 0, error: `出站代理配置错误: ${e.message}`, fatal: true });
@@ -193,15 +195,28 @@ function postSoloStream(bodyJson, auth, rawChatFunction = 'solo_agent') {
   const candidates = RAW_ENDPOINTS.map((e) => ({ ...e, headers: soloRawHeaders(auth, rawChatFunction, true) }));
   let i = 0;
   const attempt = () => {
+    providerAbort.throwIfAborted(opts.signal);
     if (i >= candidates.length) {
       return Promise.resolve({ stream: null, status: 0, error: 'solo raw 全部候选端点不可达' });
     }
     const cur = candidates[i++];
     return new Promise((resolve) => {
       let settled = false;
-      const settle = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); };
+      let req;
+      let timer = null;
+      const settle = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      };
+      const onAbort = () => {
+        try { req.destroy(providerAbort.abortError(opts.signal)); } catch (e) { /* already closed */ }
+        settle({ stream: null, status: 0, error: 'request cancelled', aborted: true });
+      };
       const u = new URL(cur.host + cur.path);
-      const req = https.request({
+      req = https.request({
         hostname: u.hostname,
         path: u.pathname,
         method: 'POST',
@@ -209,14 +224,21 @@ function postSoloStream(bodyJson, auth, rawChatFunction = 'solo_agent') {
         // 长流不设总超时（socket 空闲 600s 兜底），连接超时独立管
         timeout: c.STREAM_TIMEOUT_MS,
         ...(agent ? { agent } : {}),
-      }, (res) => settle({ stream: res, status: res.statusCode }));
-      const timer = setTimeout(() => {
+      }, (res) => {
+        if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+        settle({ stream: res, status: res.statusCode });
+      });
+      timer = setTimeout(() => {
         try { req.destroy(new Error(`connect timeout (${cur.host}${cur.path})`)); } catch (e) { /* 已结束 */ }
         settle({ stream: null, status: 0, error: `connect timeout (${cur.host}${cur.path})` });
       }, c.CONNECT_TIMEOUT_MS);
       if (timer.unref) timer.unref();
       req.on('error', (e) => settle({ stream: null, status: 0, error: e.message }));
       req.on('timeout', () => { try { req.destroy(); } catch (e) { /* 已结束 */ } settle({ stream: null, status: 0, error: 'timeout' }); });
+      if (opts.signal) {
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+        if (opts.signal.aborted) return onAbort();
+      }
       req.write(bodyJson);
       req.end();
     }).then((r) => {

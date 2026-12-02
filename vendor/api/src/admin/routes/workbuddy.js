@@ -326,6 +326,7 @@ const routes = [
     // 国际版没有 credits 额度接口（订阅按请求数计）——如实 unsupported，不硬编。
     method: 'GET',
     path: '/billing-check',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: async ({ req, res }) => {
       const model = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || ''))
         .replace(/^workbuddy\//, '').trim();

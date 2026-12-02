@@ -368,6 +368,7 @@ const routes = [
     // 探针消耗真实积分：用免费/低倍率档（qfmodel/gfmodel）即可验证。
     method: 'GET',
     path: '/billing-check',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: async ({ req, res }) => {
       // 区域先解析（自动挑模型要按区域取表）：global 时选号限定国际账号——
       // 国际模型拿国内账号打必然失败，不让池子随机派

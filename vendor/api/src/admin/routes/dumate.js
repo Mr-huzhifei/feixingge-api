@@ -112,6 +112,7 @@ const routes = [
     // **会真实消耗积分**：数数请求 + 512 预算，单次成本实测在分毫级。
     method: 'GET',
     path: '/billing-check',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: async ({ req, res }) => {
       const raw = decodeURIComponent(((req.url.match(/[?&]model=([^&]*)/) || [])[1] || '')).replace(/^dumate\//, '').trim();
       const modelmap = require('../../modelmap');

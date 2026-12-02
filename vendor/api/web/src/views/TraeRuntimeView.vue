@@ -306,7 +306,7 @@ onMounted(load)
 
 <style scoped>
 .health-cell {
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--lab-border);
   border-radius: 8px;
   padding: 8px 12px;
 }

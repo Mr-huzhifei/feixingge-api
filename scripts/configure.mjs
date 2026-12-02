@@ -103,28 +103,47 @@ function configClaude(creds) {
 }
 
 // ---------- Codex ----------
+// TOML 语义：顶层键必须出现在第一个 [表头] 之前，追加到文件尾会掉进最后一张表里
+// 静默失效；同一顶层键重复出现则整个文件解析失败。所以顶层 model_provider
+// 插在首个表头前（已有则替换），provider 表整块追加到末尾。
+const CODEX_MARK_BEGIN = '# >>> api (installer) >>>';
+const CODEX_MARK_END = '# <<< api (installer) <<<';
+
 function configCodex(creds) {
   const file = path.join(os.homedir(), '.codex', 'config.toml');
+  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^﻿/, '') : '';
+
+  // 去掉旧的托管块（重复执行时整块替换，保证 key / 端口更新能写进去）
+  const blockRe = new RegExp(`\\n?${CODEX_MARK_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${CODEX_MARK_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n?`, 'g');
+  text = text.replace(blockRe, '\n');
+  if (/^\s*\[model_providers\.dumate\]\s*$/m.test(text)) {
+    return { file, skipped: '已有用户自建的 [model_providers.dumate] 表，未改动（请手动核对 base_url / token）' };
+  }
+
+  const lines = text.split(/\r?\n/);
+  let firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+  if (firstTable < 0) firstTable = lines.length;
+  const topLine = 'model_provider = "dumate" # api (installer)';
+  const existing = lines.slice(0, firstTable).findIndex((l) => /^\s*model_provider\s*=/.test(l));
+  if (existing >= 0) lines[existing] = topLine;
+  else lines.splice(firstTable, 0, topLine);
+
   const block = [
-    '',
-    '# >>> api (installer) >>>',
-    'model_provider = "dumate"',
+    CODEX_MARK_BEGIN,
     '[model_providers.dumate]',
     'name = "DuMate local proxy"',
     `base_url = "${creds.baseUrl}/v1"`,
     'wire_api = "responses"',
     'requires_openai_auth = true',
-    '# <<< api (installer) <<<',
+    `experimental_bearer_token = "${creds.apiKey}"`,
+    CODEX_MARK_END,
     '',
   ].join('\n');
 
-  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (/api \(installer\)/.test(text)) {
-    return { file, skipped: '已存在 api 配置块，未重复写入' };
-  }
+  const out = lines.join('\n').replace(/\n+$/, '') + '\n\n' + block;
   const bak = backup(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text + block, 'utf8');
+  fs.writeFileSync(file, out, 'utf8');
   return { file, backup: bak };
 }
 

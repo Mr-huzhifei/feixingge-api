@@ -1,33 +1,41 @@
-// web/src/utils/chartTheme.ts - 图表统一主题（浅色控制台）
-//
-// 配色在浅色底上校准：
-// 网格/轴退成浅灰，分类色取中饱和度——
-// 过亮压不住白底，过深显闷。
-//
-// 为什么集中一份：三个页面各写一套色值/轴样式，改一处就漏两处，
-// 且很容易各自漂移成不同的灰阶和圆角。
-//
-// 分类色按固定槽位取用，不循环、不按排名重排——「颜色跟着实体走」，
-// 否则筛选掉一条序列会让其余序列换色，读者刚建立的对应关系就废了。
+// Chart colors, text ink, and chrome are read by role from one theme palette.
+// Series slots are fixed per entity: they never cycle or depend on rank.
+// The two active categorical slots pass the bundled validator in both modes.
+import { themeStore } from '@/stores/theme'
 
-/** 分类色槽位（固定顺序，取前 N 个，不循环） */
-export const SERIES = ['#0284c7', '#d97706', '#059669', '#db2777'] as const
-
-/** 图表 chrome：网格、轴线、文字，全部退到数据后面 */
-export const INK = {
-  /** 主文字 */
-  primary: '#1e293b',
-  /** 次级文字 */
-  secondary: '#5c6b80',
-  /** 轴标签等弱化文字 */
-  muted: '#8b99ad',
-  /** 网格线：比表面深一档的细实线，不用虚线 */
-  grid: '#e3e8ef',
-  /** 基线/轴：再深一档 */
-  axis: '#cdd5e0',
-  /** 图表表面色（用于间隔与描环，须与卡片底色一致） */
-  surface: '#ffffff',
+const palette = {
+  dark: {
+    series: ['#9e87ed', '#e76624'],
+    ink: { primary: '#f1f0f8', secondary: '#b7b5ca', muted: '#9091aa', grid: '#303147', axis: '#50516a', surface: '#191a29' },
+    tooltip: { backgroundColor: 'rgba(25,26,41,0.98)', borderColor: '#41435b', shadow: '0 10px 28px rgba(0,0,0,0.38)' },
+  },
+  light: {
+    series: ['#6a4ce2', '#d45f25'],
+    ink: { primary: '#242233', secondary: '#514e63', muted: '#777386', grid: '#e4e1ed', axis: '#d0cbdc', surface: '#ffffff' },
+    tooltip: { backgroundColor: 'rgba(255,255,255,0.98)', borderColor: '#e4e1ed', shadow: '0 10px 28px rgba(24,20,44,0.14)' },
+  },
 } as const
+
+const selectedPalette = () => palette[themeStore.mode.value]
+
+/** Fixed categorical color slots; never generate or cycle a fifth slot. */
+export const SERIES = new Proxy([] as string[], {
+  get(_target, key) {
+    if (key === 'length') return selectedPalette().series.length
+    if (typeof key === 'string' && /^\d+$/.test(key)) return selectedPalette().series[Number(key)]
+    return Reflect.get(selectedPalette().series, key)
+  },
+}) as readonly string[]
+
+/** Chart ink and surface values update together when the viewer changes theme. */
+export const INK = new Proxy({} as {
+  readonly primary: string
+  readonly secondary: string
+  readonly muted: string
+  readonly grid: string
+  readonly axis: string
+  readonly surface: string
+}, { get: (_target, key: keyof typeof palette.dark.ink) => selectedPalette().ink[key] })
 
 /** 数值紧凑格式：1.2M / 34K / 567 */
 export function compactNum(v: number): string {
@@ -65,14 +73,14 @@ export function axisStyle(opts: { showGrid?: boolean; formatter?: (v: number) =>
   }
 }
 
-/** 统一的 tooltip 外壳：数值为主、名称次之 */
+/** Tooltip shell follows the chart surface, text, and border tokens. */
 export const TOOLTIP_BASE = {
-  backgroundColor: 'rgba(255,255,255,0.98)',
-  borderColor: '#e3e8ef',
+  get backgroundColor() { return selectedPalette().tooltip.backgroundColor },
+  get borderColor() { return selectedPalette().tooltip.borderColor },
   borderWidth: 1,
   padding: [8, 12] as [number, number],
-  textStyle: { color: INK.primary, fontSize: 12 },
-  extraCssText: 'border-radius:10px;box-shadow:0 10px 28px rgba(16,24,40,0.14);',
+  get textStyle() { return { color: INK.primary, fontSize: 12 } },
+  get extraCssText() { return `border-radius:10px;box-shadow:${selectedPalette().tooltip.shadow};` },
 }
 
 /** 柱状图：细柱、数据端 4px 圆角、基线端方角 */

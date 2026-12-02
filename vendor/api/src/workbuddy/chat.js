@@ -16,6 +16,7 @@
 const https = require('https');
 const crypto = require('crypto');
 const c = require('./constants');
+const providerAbort = require('../provider-abort');
 const sanitize = require('./sanitize');
 
 const directAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 32 });
@@ -175,7 +176,8 @@ function chatUserAgent(region) {
  * 发流式请求。返回 { stream, status, raw, convId }。
  * 走账号的出站代理（proxy-agent），与其它直连通道同规则。
  */
-function postStream(region, account, payload) {
+function postStream(region, account, payload, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve) => {
     let agent = null;
     try { agent = require('../proxy-agent').getAgentFor(account); } catch (e) {
@@ -188,7 +190,19 @@ function postStream(region, account, payload) {
       ...chatHeaders(region, account, Buffer.byteLength(body), convId),
       'User-Agent': chatUserAgent(region),
     };
-    const req = https.request({
+    let settled = false;
+    let req;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => {
+      try { req.destroy(providerAbort.abortError(opts.signal)); } catch (e) { /* already closed */ }
+      finish({ stream: null, status: 0, error: 'request cancelled', convId, aborted: true });
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname,
       method: 'POST',
@@ -196,9 +210,13 @@ function postStream(region, account, payload) {
       // 长流不能设总超时，否则 SSE 会被掐断（与其它直连通道同口径）
       timeout: 600000,
       agent: agent || directAgent,
-    }, (res) => resolve({ stream: res, status: res.statusCode, headers: res.headers, convId }));
-    req.on('error', (e) => resolve({ stream: null, status: 0, error: e.message, convId }));
-    req.on('timeout', () => { req.destroy(); resolve({ stream: null, status: 0, error: 'timeout', convId }); });
+    }, (res) => finish({ stream: res, status: res.statusCode, headers: res.headers, convId }));
+    req.on('error', (e) => finish({ stream: null, status: 0, error: e.message, convId, aborted: providerAbort.isAborted(e, opts.signal) }));
+    req.on('timeout', () => { req.destroy(); finish({ stream: null, status: 0, error: 'timeout', convId }); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });
@@ -213,19 +231,27 @@ function postStream(region, account, payload) {
  * 见哨兵即销毁连接并 resolve——usage/finish 帧按协议都在 [DONE] 之前，
  * 之后不存在还值得等的数据。DUMATE_WORKBUDDY_STOP_AT_DONE=0 可关（兜底）。
  */
-async function readStream(stream, onData) {
+async function readStream(stream, onData, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const { StringDecoder } = require('string_decoder');
   const dec = new StringDecoder('utf8');
   let buf = '';
   let settled = false;
   const stopAtDone = process.env.DUMATE_WORKBUDDY_STOP_AT_DONE !== '0';
   return new Promise((resolve, reject) => {
-    const finish = () => {
+    const finish = (error) => {
       if (settled) return;
       settled = true;
-      resolve();
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      if (error) reject(error); else resolve();
+    };
+    const onAbort = () => {
+      const error = providerAbort.abortError(opts.signal);
+      try { stream.destroy(error); } catch (e) { /* already closed */ }
+      finish(error);
     };
     const flushLine = (line) => {
+      if (settled) return;
       const s = line.trim();
       if (!s.startsWith('data:')) return;
       const payload = s.slice(5).trim();
@@ -256,7 +282,11 @@ async function readStream(stream, onData) {
       if (buf.trim()) flushLine(buf);
       finish();
     });
-    stream.on('error', (e) => { if (!settled) reject(e); });
+    stream.on('error', (e) => { if (!settled) finish(e); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) onAbort();
+    }
   });
 }
 

@@ -66,7 +66,7 @@ const MAX_JSON_RESP_BYTES = 8 * 1024 * 1024;
 
 // agent 参数：出站代理接线（proxy-agent.getAgentFor 的产物）。null/undefined
 // = 直连（Node 用默认全局 agent），传了就走 CONNECT 隧道。
-function httpsJSON(hostname, path, method, headers, body, timeout = 30000, agent = null) {
+function httpsJSON(hostname, path, method, headers, body, timeout = 30000, agent = null, signal = null) {
   return new Promise((resolve) => {
     const payload = body === undefined || body === null ? null : JSON.stringify(body);
     const req = https.request(
@@ -76,6 +76,7 @@ function httpsJSON(hostname, path, method, headers, body, timeout = 30000, agent
         method,
         timeout,
         ...(agent ? { agent } : {}),
+        ...(signal ? { signal } : {}),
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -221,6 +222,7 @@ async function callModel(account, path, method, body, opts = {}) {
       return { ok: false, status: 0, error: `出站代理配置错误: ${e.message}`, account };
     }
     const t = await getToken(account, opts.forceToken, agent);
+    if (opts.signal?.aborted) return { ok: false, status: 0, error: 'client disconnected', aborted: true, account };
     if (!t.ok) return { ok: false, status: 401, error: t.error, expired: t.expired, account };
 
     const r = await httpsJSON(GATEWAY_HOST, GATEWAY_PREFIX + path, method, {
@@ -228,7 +230,7 @@ async function callModel(account, path, method, body, opts = {}) {
       // 与桌面客户端一致：标记来源与账号域
       'X-Dumate-Client-Type': 'web',
       'X-Dumate-Account-Id': 'global',
-    }, body, opts.timeout || 600000, agent);
+    }, body, opts.timeout || 600000, agent, opts.signal);
 
     // 云端网关回传的真实后端模型（X-Dumate-Gw-Realmodel）。响应头一到就
     // 回调——埋点在响应结束时落笔，等返回值链路传下去就赶不上了
@@ -256,6 +258,7 @@ async function callModel(account, path, method, body, opts = {}) {
 async function streamOnce(account, path, method, body, onChunk, agent, opts) {
   return await new Promise((resolve) => {
     getToken(account, opts.forceToken, agent).then((t) => {
+      if (opts.signal?.aborted) return resolve({ ok: false, status: 0, error: 'client disconnected', aborted: true, account });
       if (!t.ok) return resolve({ ok: false, status: 401, error: t.error, expired: t.expired, account });
 
       const payload = JSON.stringify(body);
@@ -266,6 +269,7 @@ async function streamOnce(account, path, method, body, onChunk, agent, opts) {
           method,
           timeout: opts.timeout || 600000,
           ...(agent ? { agent } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
           headers: {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
@@ -371,11 +375,13 @@ async function callWithFailover(path, method, body, opts = {}) {
   const model = body && body.model ? String(body.model) : (opts.model || '');
 
   for (let i = 0; i < maxAttempts; i++) {
+    if (opts.signal?.aborted) return { ok: false, status: 0, error: 'client disconnected', aborted: true };
     const item = pick(tried, { model, paid: opts.paid });
     if (!item) break;
     tried.add(item.account.id);
 
     const r = await callModel(item.account, path, method, body, opts);
+    if (r.aborted || opts.signal?.aborted) return { ...r, aborted: true };
     if (r.ok) {
       markSuccess(item.account.id);
       return { ...r, attempts: i + 1 };
@@ -443,6 +449,7 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
   const guardedChunk = (c) => { committed = true; onChunk(c); };
 
   for (let i = 0; i < maxAttempts; i++) {
+    if (opts.signal?.aborted) return { ok: false, status: 0, error: 'client disconnected', aborted: true };
     const item = pick(tried, { model, paid: opts.paid });
     if (!item) break;
     tried.add(item.account.id);
@@ -462,6 +469,7 @@ async function callStreamWithFailover(path, method, body, onChunk, opts = {}) {
       return { ...r, attempts: i + 1 };
     }
 
+    if (r.aborted || opts.signal?.aborted) return { ...r, aborted: true };
     const status = r.status || 0;
     const failInfo = () => ({ status, message: r.error || `HTTP ${status}`, model });
 

@@ -7,6 +7,7 @@ const chat = require('./chat');
 const authStore = require('./auth');
 const models = require('./models');
 const { normalizeError } = require('../errtext');
+const providerAbort = require('../provider-abort');
 const images = require('../images');
 // 选号接缝（集成阶段）：冷却/熔断/粘性/在途帽统一走池状态机。
 // 通道在池里的 uid 键位 = 'traework:<id>'（channel-pool.js 统一裁决）。
@@ -105,8 +106,10 @@ function warmupModels() {
  * @param {boolean} hold 是否给正文加缓冲门（只有「带工具的流式请求」需要）
  * @returns {Promise<{events:Array, gate:object|null, streamErr:object|null, fatal:Error|null}>}
  */
-async function runAttempt(bodyJson, auth, model, emit, hold, post = chat.postStream) {
-  const r = await post(bodyJson, auth);
+async function runAttempt(bodyJson, auth, model, emit, hold, post = chat.postStream, signal) {
+  providerAbort.throwIfAborted(signal);
+  const r = await post(bodyJson, auth, { signal });
+  if (r.aborted || (signal && signal.aborted)) throw providerAbort.abortError(signal);
   if (!r.stream) {
     return { fatal: new Error(`traework 请求失败: ${r.error || ('HTTP ' + r.status)}`) };
   }
@@ -176,7 +179,7 @@ async function runAttempt(bodyJson, auth, model, emit, hold, post = chat.postStr
         choices: [{ index: 0, delta: {}, finish_reason: fr }],
       }));
     }
-  });
+  }, { signal });
 
   return { events, gate, streamErr, fatal: null };
 }
@@ -256,6 +259,7 @@ async function send(payload, onChunk, opts = {}) {
   try {
     return await sendOnce(payload, wrapped, opts);
   } catch (err) {
+    if (providerAbort.isAborted(err, opts.signal)) throw providerAbort.abortError(opts.signal);
     if (emitted) throw err;                 // 客户端已经收到内容，收不回去
     const plan = degrade.plan(cfg, err, {
       model: payload && payload.model,
@@ -290,6 +294,7 @@ async function send(payload, onChunk, opts = {}) {
 let sendOnce = async (payload, onChunk, opts = {}) => runSendOnce(payload, onChunk, opts);
 
 async function runSendOnce(payload, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const rawModel = payload && payload.model ? String(payload.model) : '';
   // TRAE 宝身份（2026-11-03）：`traebao/` 前缀 → function=personal_assistant。
   // 与 traework/ **同一个账号池、同一份 Cloud-IDE-JWT 凭证、同一个后端**，
@@ -419,7 +424,12 @@ async function runSendOnce(payload, onChunk, opts = {}) {
   let auth;
   try {
     auth = await ensureFresh(sel.account);
+    providerAbort.throwIfAborted(opts.signal);
   } catch (e) {
+    if (providerAbort.isAborted(e, opts.signal)) {
+      channelPool.release(uid);
+      throw providerAbort.abortError(opts.signal);
+    }
     // 换票失败也进池：网络类按熔断计数，凭证失效类按防误杀计数（classify 判）。
     // 探针模式（opts.probe）不喂池——观测动作不把健康账号打成冷却。
     if (!opts.probe) {
@@ -504,7 +514,7 @@ async function runSendOnce(payload, onChunk, opts = {}) {
           const solo = require('./solo');
           const fn = 'solo_agent';
           soloTransport = {
-            post: (b, a) => solo.postSoloStream(b, a, fn),
+            post: (b, a, postOpts = {}) => solo.postSoloStream(b, a, fn, postOpts),
             makeBody: (meta) => solo.buildBody(payload, hit, meta, { model, rawChatFunction: fn }),
           };
         }
@@ -533,6 +543,7 @@ async function runSendOnce(payload, onChunk, opts = {}) {
     }
     return result;
   } catch (e) {
+    if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
     // 探针模式（opts.probe）不喂池、不写 lastError：错误照常上抛如实展示
     if (!opts.probe) {
       channelPool.noteError(CHANNEL, auth.id, { status: Number(e.statusCode) || 0, message: e.message, model });
@@ -596,7 +607,7 @@ async function runRemoteConversation(auth, payload, onChunk, opts, model, remote
 
   // ---- 非流式：聚合整轮 ----
   if (!onChunk) {
-    const r = await remote.runTurn(auth, sessionOpts);
+    const r = await remote.runTurn(auth, { ...sessionOpts, signal: opts.signal });
     settle(r.messageId);
     if (!r.ok) {
       const e = new Error(r.error);
@@ -619,7 +630,7 @@ async function runRemoteConversation(auth, payload, onChunk, opts, model, remote
   });
   let errData = null;
   let finishData = null;
-  const cs = await remote.createSession(auth, sessionOpts);
+  const cs = await remote.createSession(auth, { ...sessionOpts, signal: opts.signal });
   if (!cs.ok) {
     const e = new Error(cs.error);
     e.statusCode = Number(cs.status) || 502;
@@ -648,7 +659,7 @@ async function runRemoteConversation(auth, payload, onChunk, opts, model, remote
     } else if (ev.event === 'error') {
       errData = d;
     }
-  }, {});
+  }, { signal: opts.signal });
   settle(cs.messageId);
   if (errData) {
     const e = new Error(`traework remote ${errData.code || ''}: ${errData.message || '上游错误'}`);
@@ -729,7 +740,7 @@ async function runConversation(auth, payload, onChunk, opts, model, transport = 
     let fatal = null;
     let lastEvents = null;
     for (;;) {
-      const r = await runAttempt(curBody, auth, ledgerModel, null, false, post);
+      const r = await runAttempt(curBody, auth, ledgerModel, null, false, post, opts.signal);
       settle();
       if (r.fatal) { fatal = r.fatal; break; }
       if (r.streamErr) { fatal = upstreamError(r.streamErr); break; }
@@ -767,7 +778,7 @@ async function runConversation(auth, payload, onChunk, opts, model, transport = 
   let curBody = body;
   let res = null;
   for (;;) {
-    res = await runAttempt(curBody, auth, ledgerModel, onChunk, needsRepair(meta, ''), post);
+    res = await runAttempt(curBody, auth, ledgerModel, onChunk, needsRepair(meta, ''), post, opts.signal);
     settle();
     if (res.fatal || res.streamErr) break;
     if (!res.gate) break;

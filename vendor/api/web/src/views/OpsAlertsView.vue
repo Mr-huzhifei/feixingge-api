@@ -303,7 +303,7 @@ onMounted(load)
 
 <style scoped>
 .rule-row {
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border: 1px solid var(--lab-border);
   border-radius: 8px;
   padding: 10px 12px;
 }
@@ -331,7 +331,9 @@ onMounted(load)
 .metrics-preview {
   max-height: 320px;
   overflow: auto;
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--lab-surface-2);
+  color: var(--lab-text);
+  border: 1px solid var(--lab-border);
   border-radius: 6px;
   padding: 10px;
   font-size: 11px;

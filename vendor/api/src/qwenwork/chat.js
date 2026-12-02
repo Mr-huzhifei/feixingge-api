@@ -17,6 +17,7 @@ const constants = require('./constants');
 const bridge = require('./bridge');
 const { payloadError, envelopeStatus } = require('../upstream-errors');
 const { contentText } = require('../images');
+const providerAbort = require('../provider-abort');
 
 const TIMEOUT_MS = 600000;
 
@@ -245,9 +246,23 @@ function unwrap(raw) {
 
 /** 发一次推理请求，返回 { status, headers, raw }。opts.agent 出站代理（E 包接线） */
 function post(url, body, headers, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request({
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    let req;
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname + u.search,
       method: 'POST',
@@ -264,7 +279,7 @@ function post(url, body, headers, opts = {}) {
       // 上游输出全部吃进内存。超限按连接错误处理。
       let over = false;
       res.on('data', (c) => {
-        if (over) return;
+        if (over || settled) return;
         buf += dec.write(c);
         if (buf.length > 64 * 1024 * 1024) {
           over = true;
@@ -272,11 +287,15 @@ function post(url, body, headers, opts = {}) {
           req.destroy(new Error('qwenwork upstream response too large'));
         }
       });
-      res.on('end', () => { if (!over) { buf += dec.end(); resolve({ status: res.statusCode, headers: res.headers, raw: buf }); } });
-      res.on('error', reject);
+      res.on('end', () => { if (!over) { buf += dec.end(); finish(resolve, { status: res.statusCode, headers: res.headers, raw: buf }); } });
+      res.on('error', (err) => finish(reject, err));
     });
-    req.on('error', reject);
+    req.on('error', (err) => finish(reject, err));
     req.on('timeout', () => { req.destroy(new Error('qwenwork upstream timeout')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });
@@ -284,9 +303,23 @@ function post(url, body, headers, opts = {}) {
 
 /** 流式：逐块回调内层 payload（含 [DONE]）。opts.agent 出站代理（E 包接线） */
 function postStream(url, body, headers, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request({
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    let req;
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname + u.search,
       method: 'POST',
@@ -301,6 +334,7 @@ function postStream(url, body, headers, onChunk, opts = {}) {
       const { StringDecoder } = require('string_decoder');
       const dec = new StringDecoder('utf8');
       const flushLine = (line) => {
+        if (settled) return;
         const t = line.trim();
         if (!t.startsWith('data:')) return;
         const raw = t.slice(5).trim();
@@ -308,6 +342,7 @@ function postStream(url, body, headers, onChunk, opts = {}) {
         for (const inner of unwrap(raw)) onChunk(inner);
       };
       res.on('data', (c) => {
+        if (settled) return;
         buf += dec.write(c);
         let idx;
         while ((idx = buf.indexOf('\n')) >= 0) {
@@ -317,6 +352,7 @@ function postStream(url, body, headers, onChunk, opts = {}) {
         }
       });
       res.on('end', () => {
+        if (settled) return;
         buf += dec.end();
         // 两个收尾细节，都实测自千问办公的流：
         //  1. 最后一帧常不带换行，只按 \n 切会把它留在 buf 里直到流关闭；
@@ -325,12 +361,16 @@ function postStream(url, body, headers, onChunk, opts = {}) {
         //     表现为流挂住不返回。
         flushLine(buf);
         onChunk('[DONE]');
-        resolve({ status: res.statusCode, headers: res.headers });
+        finish(resolve, { status: res.statusCode, headers: res.headers });
       });
-      res.on('error', reject);
+      res.on('error', (err) => finish(reject, err));
     });
-    req.on('error', reject);
+    req.on('error', (err) => finish(reject, err));
     req.on('timeout', () => { req.destroy(new Error('qwenwork upstream timeout')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });

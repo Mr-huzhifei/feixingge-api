@@ -183,6 +183,7 @@ function callWebPool(body, opts = {}) {
     const run = cloudBody.stream
       ? pool.callStreamWithFailover('/chat/completions', 'POST', body, onChunkSniff, {
         timeout: 600000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
         // 真实模型回调（X-Dumate-Gw-Realmodel）：池子在响应头到达时上报
         ...(opts.onRealModel ? { onRealModel: opts.onRealModel } : {}),
         // **不在 onStatus 里 settle(200)**：云端网关对部分错误回 HTTP 200 +
@@ -193,6 +194,7 @@ function callWebPool(body, opts = {}) {
       })
       : pool.callWithFailover('/chat/completions', 'POST', body, {
         timeout: 600000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.onRealModel ? { onRealModel: opts.onRealModel } : {}),
       });
 

@@ -15,6 +15,7 @@ const { soloHeaders } = require('./headers');
 // 「播报即收尾」的常量与判定收敛到共享模块（千问 / Qoder / TRAE 同一判据，
 // 见 src/repair.js 头注释——TRAE 2026-10-05 实测只有「检测 + 重试」可靠）。
 const repair = require('../repair');
+const providerAbort = require('../provider-abort');
 const REPAIR_CAPS = repair.envCaps('TRAEWORK'); // DUMATE_TRAEWORK_HOLD_CAP / _REPAIR_RETRY
 
 /**
@@ -239,7 +240,8 @@ function isConnectError(msg) {
 }
 
 /** 发流式请求到单个基址。连接阶段有独立超时（黑洞主机不该占满 600s） */
-function postStreamOnce(host, body, auth) {
+function postStreamOnce(host, body, auth, signal) {
+  providerAbort.throwIfAborted(signal);
   return new Promise((resolve) => {
     let agent = null;
     try { agent = require('../proxy-agent').getAgentFor(auth); } catch (e) {
@@ -248,8 +250,20 @@ function postStreamOnce(host, body, auth) {
     }
     const u = new URL(host + c.EP_CHAT);
     let settled = false;
-    const settle = (v) => { if (settled) return; settled = true; clearTimeout(connectTimer); resolve(v); };
-    const req = https.request({
+    let req;
+    let connectTimer = null;
+    const onAbort = () => {
+      try { req.destroy(providerAbort.abortError(signal)); } catch (e) { /* already closed */ }
+      settle({ stream: null, status: 0, error: 'request cancelled', aborted: true });
+    };
+    const settle = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(connectTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(v);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname,
       method: 'POST',
@@ -259,13 +273,17 @@ function postStreamOnce(host, body, auth) {
       ...(agent ? { agent } : {}),
     }, (res) => settle({ stream: res, status: res.statusCode, host }));
     // 连接超时：到点主动断，error 事件带原因交 settle
-    const connectTimer = setTimeout(() => {
+    connectTimer = setTimeout(() => {
       try { req.destroy(new Error(`connect timeout (${host})`)); } catch (e) { /* 已结束 */ }
       settle({ stream: null, status: 0, error: `connect timeout (${host})`, host });
     }, c.CONNECT_TIMEOUT_MS);
     if (connectTimer.unref) connectTimer.unref();
     req.on('error', (e) => settle({ stream: null, status: 0, error: e.message, host }));
     req.on('timeout', () => { req.destroy(); settle({ stream: null, status: 0, error: 'timeout', host }); });
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });
@@ -274,11 +292,14 @@ function postStreamOnce(host, body, auth) {
 /** 发流式请求。返回 { stream, status, raw }。auth 兼作账号记录：出站代理
  *  （E 包接线）按它的 proxy 字段 > 全局 DUMATE_PROXY 解析，null 直连；
  *  auth.region（'cn'|'intl'，缺省 cn）决定候选链。 */
-async function postStream(body, auth) {
+async function postStream(body, auth, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const hosts = await tnc.agentHosts(auth);
+  providerAbort.throwIfAborted(opts.signal);
   let last = null;
   for (const host of hosts) {
-    const r = await postStreamOnce(host, body, auth);
+    providerAbort.throwIfAborted(opts.signal);
+    const r = await postStreamOnce(host, body, auth, opts.signal);
     if (r.stream || r.fatal) return r;
     // 拿到响应（含 4xx/5xx）就交上层按状态码处置——换基址只救「连不上」
     if (r.status !== 0 || !isConnectError(r.error)) return r;
@@ -325,12 +346,25 @@ function eventError(evt) {
  *
  * onEvent 回调收到 { event, data }（data 已 JSON 解析）。
  */
-async function readStream(stream, onEvent) {
+async function readStream(stream, onEvent, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const { StringDecoder } = require('string_decoder');
   const dec = new StringDecoder('utf8');
   let buf = '';
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      try { stream.destroy(providerAbort.abortError(opts.signal)); } catch (e) { /* already closed */ }
+      finish(providerAbort.abortError(opts.signal));
+    };
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      if (err) reject(err); else resolve();
+    };
     const flushBlock = (block) => {
+      if (settled) return;
       const lines = block.split('\n');
       let event = '';
       const dataLines = [];
@@ -358,9 +392,13 @@ async function readStream(stream, onEvent) {
     stream.on('end', () => {
       buf += dec.end();
       if (buf.trim()) flushBlock(buf);
-      resolve();
+      finish();
     });
-    stream.on('error', reject);
+    stream.on('error', (err) => finish(err));
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) onAbort();
+    }
   });
 }
 

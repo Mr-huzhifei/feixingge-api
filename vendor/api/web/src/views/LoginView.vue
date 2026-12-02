@@ -1,6 +1,16 @@
 <template>
   <div class="login-wrap">
-    <!-- 背景：网格 + 青色辉光，与内容区同源，登录页也读作「同一个控制台」 -->
+    <button
+      type="button"
+      class="login-theme-toggle"
+      :aria-label="darkMode ? '切换到浅色主题' : '切换到深色主题'"
+      @click="themeStore.toggle()"
+    >
+      <BulbFilled v-if="darkMode" />
+      <BulbOutlined v-else />
+      <span>{{ darkMode ? '深色' : '浅色' }}</span>
+    </button>
+    <!-- 背景：网格 + 柔和靛紫辉光，与内容区同源，登录页也读作「同一个控制台」 -->
     <div class="grid-layer" />
     <div class="glow glow-1" />
     <div class="glow glow-2" />
@@ -54,11 +64,13 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { UserOutlined, LockOutlined } from '@ant-design/icons-vue'
+import { BulbFilled, BulbOutlined, UserOutlined, LockOutlined } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
 import { auth } from '@/stores/auth'
+import { themeStore } from '@/stores/theme'
 
 const router = useRouter()
+const darkMode = themeStore.isDark
 const form = reactive({ username: '', password: '' })
 const loading = ref(false)
 const error = ref('')
@@ -97,13 +109,36 @@ async function onSubmit() {
   position: relative;
   overflow: hidden;
 }
+.login-theme-toggle {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px;
+  color: var(--lab-text-sub);
+  background: var(--lab-surface-2);
+  border: 1px solid var(--lab-border);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.login-theme-toggle:hover {
+  color: var(--lab-primary);
+  border-color: var(--lab-primary-line);
+}
+
 /* 背景图：抽象科技感线条，低透明度叠加在网格之上 */
 .login-wrap::before {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='600' viewBox='0 0 800 600'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' style='stop-color:%230891b2;stop-opacity:0.06'/%3E%3Cstop offset='100%25' style='stop-color:%230891b2;stop-opacity:0.02'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0,300 Q200,200 400,280 T800,250' stroke='%230891b2' stroke-width='1.5' fill='none' opacity='0.08'/%3E%3Cpath d='M0,350 Q200,280 400,320 T800,300' stroke='%230891b2' stroke-width='1' fill='none' opacity='0.05'/%3E%3Cpath d='M0,200 Q300,150 500,220 T800,180' stroke='%230284c7' stroke-width='1' fill='none' opacity='0.04'/%3E%3Ccircle cx='200' cy='150' r='80' fill='url(%23g1)'/%3E%3Ccircle cx='650' cy='450' r='100' fill='url(%23g1)'/%3E%3Ccircle cx='500' cy='100' r='60' fill='url(%23g1)'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='600' viewBox='0 0 800 600'%3E%3Cdefs%3E%3ClinearGradient id='g1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' style='stop-color:%236450cb;stop-opacity:0.09'/%3E%3Cstop offset='100%25' style='stop-color:%236450cb;stop-opacity:0.02'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0,300 Q200,200 400,280 T800,250' stroke='%236450cb' stroke-width='1.5' fill='none' opacity='0.12'/%3E%3Cpath d='M0,350 Q200,280 400,320 T800,300' stroke='%236450cb' stroke-width='1' fill='none' opacity='0.08'/%3E%3Cpath d='M0,200 Q300,150 500,220 T800,180' stroke='%239e87ed' stroke-width='1' fill='none' opacity='0.07'/%3E%3Ccircle cx='200' cy='150' r='80' fill='url(%23g1)'/%3E%3Ccircle cx='650' cy='450' r='100' fill='url(%23g1)'/%3E%3Ccircle cx='500' cy='100' r='60' fill='url(%23g1)'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: center;
   background-size: cover;
@@ -113,8 +148,8 @@ async function onSubmit() {
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(rgba(15, 23, 42, 0.022) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(15, 23, 42, 0.022) 1px, transparent 1px);
+    linear-gradient(color-mix(in srgb, var(--lab-text) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--lab-text) 5%, transparent) 1px, transparent 1px);
   background-size: 46px 46px;
   mask-image: radial-gradient(circle at 50% 42%, #000 0%, transparent 72%);
 }
@@ -129,14 +164,14 @@ async function onSubmit() {
 .glow-1 {
   width: 520px;
   height: 520px;
-  background: #a5b4fc;
+  background: color-mix(in srgb, var(--lab-primary) 34%, var(--lab-bg));
   top: -160px;
   left: -120px;
 }
 .glow-2 {
   width: 420px;
   height: 420px;
-  background: #c7d2fe;
+  background: color-mix(in srgb, var(--lab-primary) 24%, var(--lab-bg));
   bottom: -180px;
   right: -100px;
   animation-delay: -6s;
@@ -153,12 +188,12 @@ async function onSubmit() {
   inset: 0;
   pointer-events: none;
   background-image:
-    radial-gradient(2px 2px at 20% 30%, rgba(61, 95, 224, 0.15) 100%, transparent),
-    radial-gradient(2px 2px at 40% 70%, rgba(61, 95, 224, 0.10) 100%, transparent),
-    radial-gradient(1.5px 1.5px at 60% 20%, rgba(61, 95, 224, 0.12) 100%, transparent),
-    radial-gradient(2px 2px at 80% 50%, rgba(61, 95, 224, 0.08) 100%, transparent),
-    radial-gradient(1.5px 1.5px at 10% 80%, rgba(61, 95, 224, 0.10) 100%, transparent),
-    radial-gradient(2px 2px at 90% 15%, rgba(61, 95, 224, 0.12) 100%, transparent);
+    radial-gradient(2px 2px at 20% 30%, color-mix(in srgb, var(--lab-primary) 45%, transparent) 100%, transparent),
+    radial-gradient(2px 2px at 40% 70%, color-mix(in srgb, var(--lab-primary) 30%, transparent) 100%, transparent),
+    radial-gradient(1.5px 1.5px at 60% 20%, color-mix(in srgb, var(--lab-primary) 38%, transparent) 100%, transparent),
+    radial-gradient(2px 2px at 80% 50%, color-mix(in srgb, var(--lab-primary) 25%, transparent) 100%, transparent),
+    radial-gradient(1.5px 1.5px at 10% 80%, color-mix(in srgb, var(--lab-primary) 30%, transparent) 100%, transparent),
+    radial-gradient(2px 2px at 90% 15%, color-mix(in srgb, var(--lab-primary) 38%, transparent) 100%, transparent);
 }
 
 .login-card {
@@ -167,14 +202,14 @@ async function onSubmit() {
   /* 窄屏留出 16px 边距，卡片不会贴边或被裁 */
   width: min(420px, calc(100vw - 32px));
   padding: 40px 40px 32px;
-  background: rgba(255, 255, 255, 0.94);
+  background: color-mix(in srgb, var(--lab-surface) 94%, transparent);
   backdrop-filter: blur(20px);
   border: 1px solid var(--lab-border-strong);
   border-radius: 20px;
   box-shadow:
-    0 24px 64px rgba(16, 24, 40, 0.12),
-    0 0 0 1px rgba(61, 95, 224, 0.05),
-    0 0 80px rgba(61, 95, 224, 0.04);
+    0 24px 64px color-mix(in srgb, var(--lab-text) 12%, transparent),
+    0 0 0 1px var(--lab-primary-dim),
+    0 0 80px color-mix(in srgb, var(--lab-primary) 10%, transparent);
   animation: card-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes card-enter {
@@ -296,7 +331,7 @@ async function onSubmit() {
 }
 .login-btn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(61, 95, 224, 0.35);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--lab-primary) 36%, transparent);
 }
 .login-btn:active {
   transform: translateY(0);

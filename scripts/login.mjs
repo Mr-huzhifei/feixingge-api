@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   log, fail, emit, defaultInstallDir, findBrowser, readCreds,
   httpJson, waitFor,
@@ -88,7 +89,8 @@ async function main() {
   log(`使用浏览器：${exe}`);
 
   const projectDir = args.dir;
-  const { chromium } = await import(`file://${path.join(projectDir, 'node_modules', 'playwright-core', 'index.mjs')}`);
+  // Windows 上 `file://C:\...` 不是合法 URL（import 直接抛 Invalid URL），必须走 pathToFileURL
+  const { chromium } = await import(pathToFileURL(path.join(projectDir, 'node_modules', 'playwright-core', 'index.mjs')).href);
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dumate-login-'));
   fs.mkdirSync(path.dirname(args.codeFile), { recursive: true });

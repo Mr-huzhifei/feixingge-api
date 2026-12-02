@@ -60,8 +60,9 @@ function extractZip(zip, dest) {
 function parseAdminPassword(logFile) {
   if (!fs.existsSync(logFile)) return null;
   const txt = fs.readFileSync(logFile, 'utf8');
-  const m = txt.match(/密码[:：]\s*(\S+)/);
-  return m ? m[1].trim() : null;
+  // 日志是追加写（'a'），多次启动会留下多条口令，取最后一条才是当前有效的
+  const all = [...txt.matchAll(/密码[:：]\s*(\S+)/g)];
+  return all.length ? all[all.length - 1][1].trim() : null;
 }
 
 async function main() {

@@ -16,7 +16,7 @@
         <span class="logo-mark"><AppLogo :size="38" /></span>
         <span v-if="!collapsed" class="logo-text">飞星阁<span class="logo-accent">控制台</span></span>
       </div>
-      <a-menu theme="light" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
+      <a-menu :theme="darkMode ? 'dark' : 'light'" mode="inline" :selected-keys="selectedKeys" @click="onMenu">
         <a-menu-item v-if="showMenu('dashboard')" key="dashboard">
           <template #icon><DashboardOutlined /></template>
           <span>仪表盘</span>
@@ -143,7 +143,18 @@
             <span class="crumb-cur">{{ currentTitle }}</span>
           </div>
         </div>
-        <a-space :size="10">
+        <a-space :size="10" class="header-actions">
+          <button
+            type="button"
+            class="theme-toggle"
+            :aria-label="darkMode ? '切换到浅色主题' : '切换到深色主题'"
+            :title="darkMode ? '切换到浅色主题' : '切换到深色主题'"
+            @click="themeStore.toggle()"
+          >
+            <BulbFilled v-if="darkMode" />
+            <BulbOutlined v-else />
+            <span>{{ darkMode ? '深色' : '浅色' }}</span>
+          </button>
           <a-tag class="user-tag">{{ auth.user?.username }}</a-tag>
           <a-button size="small" class="ghost-btn" @click="onLogout">退出</a-button>
         </a-space>
@@ -158,8 +169,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, MenuUnfoldOutlined, MenuFoldOutlined } from '@ant-design/icons-vue'
+import { DashboardOutlined, DeploymentUnitOutlined, KeyOutlined, UserOutlined, WalletOutlined, TeamOutlined, BarChartOutlined, FileTextOutlined, CommentOutlined, UsergroupAddOutlined, ApiOutlined, ControlOutlined, CodeOutlined, AlertOutlined, MenuUnfoldOutlined, MenuFoldOutlined, BulbOutlined, BulbFilled } from '@ant-design/icons-vue'
 import AppLogo from '@/components/AppLogo.vue'
+import { themeStore } from '@/stores/theme'
 import client from '@/api/client'
 import { auth, isAdmin } from '@/stores/auth'
 import { channelStore, CHANNELS } from '@/stores/channel'
@@ -167,6 +179,7 @@ import { regionStore, hasRegion } from '@/stores/region'
 
 const collapsed = ref(false)
 const isMobile = ref(false)
+const darkMode = themeStore.isDark
 const router = useRouter()
 const route = useRoute()
 
@@ -329,13 +342,13 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   cursor: pointer;
 }
 
-/* 侧栏：比内容区再深一档灰，靠明度分层而不是靠边框 */
+/* The side rail keeps the same layered surface system in both modes. */
 .lab-sider {
-  background: #edf1f6 !important;
+  background: var(--lab-surface-2) !important;
   border-right: 1px solid var(--lab-border);
 }
 .lab-sider :deep(.ant-layout-sider-trigger) {
-  background: #e4e9f0;
+  background: var(--lab-surface-3);
   border-top: 1px solid var(--lab-border);
   color: var(--lab-text-mute);
 }
@@ -406,7 +419,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   height: 18px;
   border-radius: 0 3px 3px 0;
   background: var(--lab-primary);
-  box-shadow: 0 0 8px rgba(61, 95, 224, 0.5);
+  box-shadow: 0 0 10px var(--lab-primary-line);
 }
 .lab-sider :deep(.ant-menu-item-selected .anticon) {
   color: var(--lab-primary);
@@ -446,7 +459,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 }
 .ch-btn:hover {
   color: var(--lab-text);
-  background: rgba(15, 23, 42, 0.04);
+  background: var(--lab-surface-hover);
 }
 .ch-btn.on {
   background: var(--lab-primary-dim);
@@ -464,8 +477,8 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   font-size: 12px;
 }
 .region-btn.intl.on {
-  background: rgba(147, 51, 234, 0.14);
-  color: #c084fc;
+  background: var(--lab-primary-dim);
+  color: var(--lab-primary);
 }
 .ch-dot {
   width: 6px;
@@ -475,15 +488,15 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
 }
 .ch-dot.ok {
   background: var(--lab-ok);
-  box-shadow: 0 0 6px rgba(5, 150, 105, 0.5);
+  box-shadow: 0 0 6px var(--lab-ok-glow);
 }
 .ch-dot.warn {
   background: var(--lab-warn);
-  box-shadow: 0 0 6px rgba(217, 119, 6, 0.5);
+  box-shadow: 0 0 6px var(--lab-warn-glow);
 }
 .ch-dot.bad {
   background: var(--lab-danger);
-  box-shadow: 0 0 6px rgba(220, 38, 38, 0.5);
+  box-shadow: 0 0 6px var(--lab-danger-glow);
 }
 .ch-dot.unknown {
   background: var(--lab-text-mute);
@@ -494,15 +507,44 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 14px;
   padding: 0 20px;
   height: 58px;
   line-height: 58px;
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--lab-bg) 88%, transparent);
+  backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--lab-border);
   position: sticky;
   top: 0;
   z-index: 10;
+}
+.header-actions {
+  flex: none;
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  color: var(--lab-text-sub);
+  background: var(--lab-surface-2);
+  border: 1px solid var(--lab-border);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+.theme-toggle:hover {
+  color: var(--lab-primary);
+  background: var(--lab-primary-dim);
+  border-color: var(--lab-primary-line);
+}
+.theme-toggle :deep(.anticon) {
+  font-size: 14px;
 }
 .lab-crumb {
   display: flex;
@@ -514,7 +556,7 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
   color: var(--lab-text-mute);
 }
 .crumb-sep {
-  color: #b6c0cd;
+  color: var(--lab-text-mute);
 }
 .crumb-cur {
   color: var(--lab-text);
@@ -552,6 +594,16 @@ watch(() => regionStore.current, () => { channelStore.load(); loadAccountAlerts(
     padding: 8px 12px;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .header-actions {
+    margin-left: auto;
+  }
+  .theme-toggle {
+    width: 34px;
+    padding: 0;
+  }
+  .theme-toggle span {
+    display: none;
   }
   .lab-left {
     flex-wrap: wrap;

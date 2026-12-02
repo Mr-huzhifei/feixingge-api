@@ -28,7 +28,8 @@ test('dumateRows：别名落点语义——别名→目标、native→自身、�
   for (const r of rows) {
     assert.equal(r.channel, 'dumate');
     assert.equal(r.rate, null, '搭子无倍率概念');
-    assert.equal(r.maxTokens, budget.resolveMaxTokens(0));
+    // 输出上限是按 target 查的上游实测值（DUMATE_REAL），不再是网关预算下限
+    assert.equal(r.maxTokens, modelinfo.DUMATE_REAL[r.target].maxTokens);
   }
   // 别名行：native=false，target 指向映射目标，note 讲清楚转发去哪
   assert.equal(byId['alias-a'].native, false);
@@ -43,10 +44,10 @@ test('dumateRows：别名落点语义——别名→目标、native→自身、�
   assert.equal(byId['unknown-alias'].native, false);
 });
 
-test('dumateRows：上下文是实测区间（不冒充上游给值）', () => {
+test('dumateRows：上下文是按 target 查的实测值（不冒充上游给值）', () => {
   const r = modelinfo.dumateRows()[0];
-  assert.equal(r.contextWindow, modelinfo.DUMATE_CONTEXT.max);
-  assert.equal(r.contextWindowMin, modelinfo.DUMATE_CONTEXT.min);
+  assert.equal(r.contextWindow, modelinfo.DUMATE_REAL[r.target].context);
+  assert.equal(r.contextWindowMin, null);
   assert.equal(r.contextSource, 'measured');
 });
 

@@ -526,6 +526,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import client from '@/api/client'
 import { channelStore, CHANNELS, isTraework, isQwenwork, isWorkBuddy, channelParam } from '@/stores/channel'
 import { regionParam, isIntlRegion } from '@/stores/region'
+import { themeStore } from '@/stores/theme'
 import { qwenworkApi } from '@/api/qwenwork'
 import { traeworkApi } from '@/api/traework'
 import { workbuddyApi } from '@/api/workbuddy'
@@ -831,6 +832,9 @@ async function load() {
 }
 
 function onResize() { chartInst?.resize() }
+const unsubscribeTheme = themeStore.onChange(() => {
+  requestAnimationFrame(() => renderChart())
+})
 
 watch(days, load)
 // 切通道要重新拉数据（服务端过滤），不能只改前端显示
@@ -843,6 +847,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unsubscribeTheme()
   window.removeEventListener('resize', onResize)
   chartInst?.dispose()
   chartInst = null

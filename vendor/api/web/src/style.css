@@ -3,63 +3,175 @@
 @tailwind utilities;
 
 /* ============================================================
-   设计基线 · 浅色控制台
+   设计基线 · 靛紫暗色控制台（默认）+ 可切换浅色主题
    ------------------------------------------------------------
-   这套系统的本体是「模型网关的控制室」：请求量、账号池、
-   上游健康、积分流水。信息密度高、看数时间长，走白底分层
-   + 深青信号色 + 等宽数字的方向。
+   信息密集的模型网关控制台：分层表面、柔和靛紫强调色、等宽数字。
+   --lab-* 与 Tailwind 状态/灰阶槽位按 data-theme 一起切换。
 
-   全站共用这一份。改这里等于全站生效，避免每个页面各写一遍
-   卡片圆角/阴影/表格样式后又各自漂移。
+   全站共用这一份，避免每个页面各写一遍卡片、表格样式后漂移。
    ============================================================ */
 
 
 :root {
-  color-scheme: light;
-  /* 分层底色：页面底是灰、卡片是白，用明度而不是边框来区分层级 */
-  --lab-bg: #f2f4f8;
-  --lab-bg-2: #eceff4;
-  --lab-surface: #ffffff;
-  --lab-surface-2: #f7f9fc;
-  --lab-surface-3: #eff2f7;
-  --lab-surface-hover: #eef2f7;
+  color-scheme: dark;
+  /* 默认暗色工作台：低眩光靛紫底色，使用表面层级而非强描边分组。 */
+  --lab-bg: #11121c;
+  --lab-bg-2: #151624;
+  --lab-surface: #191a29;
+  --lab-surface-2: #202132;
+  --lab-surface-3: #252638;
+  --lab-surface-hover: #292a3e;
 
-  --lab-border: #e2e7ee;
-  --lab-border-strong: #ccd4df;
+  --lab-border: #303147;
+  --lab-border-strong: #41435b;
 
-  --lab-text: #1a2332;
-  --lab-text-sub: #4e5f75;
-  /* 白底对比 4.76:1（WCAG AA 正文标准），与 --lab-text-sub #4e5f75 层级仍拉开 */
-  --lab-text-mute: #64748b;
+  --lab-text: #f1f0f8;
+  --lab-text-sub: #b7b5ca;
+  --lab-text-mute: #9091aa;
 
-  /* 信号色：整站唯一强调色，用在选中态、主按钮、关键数值。
-     浅底上用靛蓝（#3d5fe0，飞星阁主色）——蓝紫在白底上对比充足 */
-  --lab-primary: #3d5fe0;
-  --lab-primary-dim: rgba(61, 95, 224, 0.08);
-  --lab-primary-line: rgba(61, 95, 224, 0.28);
-  --lab-primary-glow: rgba(61, 95, 224, 0.05);
+  /* 软靛紫是唯一主强调色；紫色能在低亮度表面上保持清晰层级。 */
+  --lab-primary: #c4bbff;
+  --lab-primary-glow-strong: #d3ccff;
+  --lab-primary-strong: #7763cf;
+  --lab-primary-ink: #ffffff;
+  --lab-primary-dim: rgba(142, 125, 229, 0.16);
+  --lab-primary-line: rgba(163, 149, 255, 0.34);
+  --lab-primary-glow: rgba(163, 149, 255, 0.08);
+  --lab-primary-shadow: rgba(91, 77, 183, 0.36);
+  --lab-primary-shadow-soft: rgba(91, 77, 183, 0.20);
+  --lab-primary-halo: rgba(163, 149, 255, 0.15);
+  --lab-primary-halo-shadow: rgba(163, 149, 255, 0.12);
+  --lab-heading-deep: #6d58c3;
+  --lab-table-stripe: rgba(255, 255, 255, 0.018);
+  --lab-scroll-thumb: #41435b;
+  --lab-scroll-thumb-hover: #5d5f7c;
+  --lab-ok-glow: rgba(87, 212, 155, 0.46);
+  --lab-warn-glow: rgba(255, 189, 115, 0.45);
+  --lab-danger-glow: rgba(255, 123, 131, 0.45);
 
-  --lab-ok: #059669;
-  --lab-ok-dim: rgba(5, 150, 105, 0.08);
-  --lab-warn: #d97706;
-  --lab-warn-dim: rgba(217, 119, 6, 0.08);
-  --lab-danger: #dc2626;
-  --lab-danger-dim: rgba(220, 38, 38, 0.08);
-  /* sky 蓝为信息/序列/付费区分色，非漂移，不要收敛成主色青 */
-  --lab-info: #0284c7;
-  --lab-info-dim: rgba(2, 132, 199, 0.07);
-  --lab-info-line: rgba(2, 132, 199, 0.28);
+  --lab-ok: #57d49b;
+  --lab-ok-dim: rgba(87, 212, 155, 0.12);
+  --lab-ok-line: rgba(87, 212, 155, 0.35);
+  --lab-warn: #ffbd73;
+  --lab-warn-dim: rgba(255, 189, 115, 0.13);
+  --lab-danger: #ff7b83;
+  --lab-danger-dim: rgba(255, 123, 131, 0.13);
+  --lab-danger-line: rgba(255, 123, 131, 0.38);
+  --lab-info: #76c9ed;
+  --lab-info-dim: rgba(118, 201, 237, 0.12);
+  --lab-info-line: rgba(118, 201, 237, 0.32);
+
+  /* Tailwind utility colors stay readable in both themes. */
+  --tw-slate-50: 32 33 50;
+  --tw-slate-100: 25 26 41;
+  --tw-slate-200: 177 175 196;
+  --tw-slate-300: 124 123 146;
+  --tw-slate-400: 149 150 174;
+  --tw-slate-500: 178 179 197;
+  --tw-slate-600: 198 198 214;
+  --tw-slate-700: 214 213 226;
+  --tw-slate-800: 37 38 56;
+  --tw-slate-900: 241 240 248;
+  --tw-slate-950: 248 247 252;
+  --tw-red-400: 255 146 152;
+  --tw-red-600: 255 119 131;
+  --tw-red-700: 255 171 176;
+  --tw-orange-400: 255 192 120;
+  --tw-orange-500: 255 174 85;
+  --tw-orange-700: 244 164 92;
+  --tw-amber-500: 255 193 92;
+  --tw-amber-700: 244 184 91;
+  --tw-green-500: 87 212 155;
+  --tw-green-700: 87 212 155;
+  --tw-emerald-600: 87 212 155;
+  --tw-emerald-700: 87 212 155;
+  --tw-cyan-700: 118 201 237;
+  --tw-blue-600: 135 169 255;
+  --tw-purple-500: 182 168 255;
 
   --lab-radius: 14px;
   --lab-radius-sm: 10px;
-  --lab-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 14px rgba(16, 24, 40, 0.05);
-  --lab-shadow-hover: 0 2px 4px rgba(16, 24, 40, 0.05), 0 12px 32px rgba(16, 24, 40, 0.10);
-  --lab-shadow-card: 0 1px 3px rgba(16, 24, 40, 0.03), 0 2px 8px rgba(16, 24, 40, 0.04);
+  --lab-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 8px 24px rgba(0, 0, 0, 0.20);
+  --lab-shadow-hover: 0 2px 5px rgba(0, 0, 0, 0.28), 0 16px 38px rgba(0, 0, 0, 0.34);
+  --lab-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.18);
 
-  /* 仅系统字体，无网络字体 */
   --lab-mono: Consolas, 'Liberation Mono', monospace;
-  /* 仅系统字体，无网络字体 */
   --lab-display: 'Bahnschrift', 'DIN Alternate', 'Segoe UI Variable Display', sans-serif;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --lab-bg: #f3f2f8;
+  --lab-bg-2: #ebeaf3;
+  --lab-surface: #ffffff;
+  --lab-surface-2: #f8f7fb;
+  --lab-surface-3: #f0eff6;
+  --lab-surface-hover: #eeedf5;
+  --lab-border: #e4e1ed;
+  --lab-border-strong: #d0cbdc;
+  --lab-text: #242233;
+  --lab-text-sub: #514e63;
+  --lab-text-mute: #6f6b82;
+  --lab-primary: #6450cb;
+  --lab-primary-glow-strong: #8878dc;
+  --lab-primary-strong: #5140b0;
+  --lab-primary-ink: #ffffff;
+  --lab-primary-dim: rgba(100, 80, 203, 0.09);
+  --lab-primary-line: rgba(100, 80, 203, 0.30);
+  --lab-primary-glow: rgba(100, 80, 203, 0.06);
+  --lab-primary-shadow: rgba(73, 57, 161, 0.34);
+  --lab-primary-shadow-soft: rgba(73, 57, 161, 0.16);
+  --lab-primary-halo: rgba(100, 80, 203, 0.15);
+  --lab-primary-halo-shadow: rgba(100, 80, 203, 0.12);
+  --lab-heading-deep: #4f3bb0;
+  --lab-table-stripe: rgba(29, 26, 48, 0.018);
+  --lab-scroll-thumb: #c8c3d3;
+  --lab-scroll-thumb-hover: #a9a3b8;
+  --lab-ok-glow: rgba(7, 134, 78, 0.44);
+  --lab-warn-glow: rgba(188, 101, 15, 0.44);
+  --lab-danger-glow: rgba(201, 54, 70, 0.44);
+  --lab-ok: #07864e;
+  --lab-ok-dim: rgba(7, 134, 78, 0.09);
+  --lab-ok-line: rgba(7, 134, 78, 0.28);
+  --lab-warn: #bc650f;
+  --lab-warn-dim: rgba(188, 101, 15, 0.09);
+  --lab-danger: #c93646;
+  --lab-danger-dim: rgba(201, 54, 70, 0.09);
+  --lab-danger-line: rgba(201, 54, 70, 0.35);
+  --lab-info: #16729e;
+  --lab-info-dim: rgba(22, 114, 158, 0.08);
+  --lab-info-line: rgba(22, 114, 158, 0.28);
+
+  --tw-slate-50: 248 250 252;
+  --tw-slate-100: 241 245 249;
+  --tw-slate-200: 226 232 240;
+  --tw-slate-300: 203 213 225;
+  --tw-slate-400: 148 163 184;
+  --tw-slate-500: 100 116 139;
+  --tw-slate-600: 71 85 105;
+  --tw-slate-700: 51 65 85;
+  --tw-slate-800: 30 41 59;
+  --tw-slate-900: 15 23 42;
+  --tw-slate-950: 2 6 23;
+  --tw-red-400: 248 113 113;
+  --tw-red-600: 220 38 38;
+  --tw-red-700: 185 28 28;
+  --tw-orange-400: 251 146 60;
+  --tw-orange-500: 249 115 22;
+  --tw-orange-700: 194 65 12;
+  --tw-amber-500: 245 158 11;
+  --tw-amber-700: 180 83 9;
+  --tw-green-500: 34 197 94;
+  --tw-green-700: 21 128 61;
+  --tw-emerald-600: 5 150 105;
+  --tw-emerald-700: 4 120 87;
+  --tw-cyan-700: 14 116 144;
+  --tw-blue-600: 37 99 235;
+  --tw-purple-500: 168 85 247;
+
+  --lab-shadow: 0 1px 2px rgba(24, 20, 44, 0.04), 0 4px 14px rgba(24, 20, 44, 0.06);
+  --lab-shadow-hover: 0 2px 4px rgba(24, 20, 44, 0.06), 0 12px 32px rgba(24, 20, 44, 0.12);
+  --lab-shadow-card: 0 1px 3px rgba(24, 20, 44, 0.04), 0 2px 8px rgba(24, 20, 44, 0.04);
 }
 
 html,
@@ -72,6 +184,7 @@ body,
 body {
   background: var(--lab-bg);
   color: var(--lab-text);
+  transition: background-color 0.22s ease, color 0.22s ease;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
     'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -89,11 +202,11 @@ body::before {
   z-index: 0;
   pointer-events: none;
   background-image:
-    radial-gradient(1200px 560px at 6% -6%, rgba(61, 95, 224, 0.07), transparent 65%),
-    radial-gradient(1000px 500px at 98% -2%, rgba(61, 95, 224, 0.05), transparent 62%),
-    radial-gradient(800px 400px at 50% 100%, rgba(61, 95, 224, 0.02), transparent 55%),
-    linear-gradient(rgba(15, 23, 42, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(15, 23, 42, 0.018) 1px, transparent 1px);
+    radial-gradient(1200px 560px at 6% -6%, color-mix(in srgb, var(--lab-primary) 10%, transparent), transparent 65%),
+    radial-gradient(1000px 500px at 98% -2%, color-mix(in srgb, var(--lab-primary) 7%, transparent), transparent 62%),
+    radial-gradient(800px 400px at 50% 100%, color-mix(in srgb, var(--lab-primary) 3%, transparent), transparent 55%),
+    linear-gradient(color-mix(in srgb, var(--lab-text) 3%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--lab-text) 3%, transparent) 1px, transparent 1px);
   background-size: auto, auto, auto, 44px 44px, 44px 44px;
 }
 #app {
@@ -214,7 +327,7 @@ body::before {
 }
 .ant-table-tbody > tr:nth-child(even) > td {
   /* 字面量：极淡 slate 底，只此一处用 rgba 字面值，归属 token 体系的 slate 底层（slate-900 按 1.2% 透明度） */
-  background: rgba(15, 23, 42, 0.012);
+  background: var(--lab-table-stripe);
 }
 .ant-table-tbody > tr:hover > td {
   background: var(--lab-surface-hover) !important;
@@ -246,10 +359,10 @@ body::before {
 .ant-btn-primary {
   color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(61, 95, 224, 0.20);
+  box-shadow: 0 2px 8px var(--lab-primary-shadow-soft);
 }
 .ant-btn-primary:hover {
-  box-shadow: 0 4px 14px rgba(61, 95, 224, 0.28);
+  box-shadow: 0 4px 14px var(--lab-primary-shadow);
   transform: translateY(-1px);
 }
 .ant-btn-primary:active {
@@ -347,7 +460,7 @@ body::before {
 /* Firefox：走标准属性（::-webkit-scrollbar 对它无效） */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #c8d0db transparent;
+  scrollbar-color: var(--lab-scroll-thumb) transparent;
 }
 ::-webkit-scrollbar {
   width: 8px;
@@ -357,11 +470,11 @@ body::before {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #c8d0db;
+  background: var(--lab-scroll-thumb);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #a8b4c4;
+  background: var(--lab-scroll-thumb-hover);
 }
 
 /* ---------- 键盘可达性：Tab 聚焦时给统一的信号色描环 ----------
@@ -450,8 +563,8 @@ button:focus-visible,
   bottom: 3px;
   width: 4px;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--lab-primary), #2f4bc9);
-  box-shadow: 0 0 8px rgba(61, 95, 224, 0.30);
+  background: linear-gradient(180deg, var(--lab-primary), var(--lab-heading-deep));
+  box-shadow: 0 0 8px var(--lab-primary-shadow-soft);
 }
 .page-head .sub {
   margin: 6px 0 0;

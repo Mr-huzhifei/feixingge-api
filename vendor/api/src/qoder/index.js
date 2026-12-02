@@ -15,6 +15,7 @@ const authStore = require('./auth');
 const session = require('./session');
 const constants = require('./constants');
 const { normalizeError } = require('../errtext');
+const providerAbort = require('../provider-abort');
 const { isThrottle, unescapeDeep, throttleRetryMs, isContentPolicy } = require('../upstream-errors');
 const ledger = require('../checkin-ledger');
 const grants = require('./grants');
@@ -495,7 +496,9 @@ async function resolveModelWithFetch(auth, rawName) {
  *   buildBody → cosy.encode → newSession(该账号身份) → buildHeaders → post
  */
 async function runOnce(account, payload, onChunk, opts, meter) {
+  providerAbort.throwIfAborted(opts.signal);
   const auth = await session.ensureAccount(authStore, account);
+  providerAbort.throwIfAborted(opts.signal);
   const region = constants.normalizeRegion(auth.region);
   const ep = constants.endpointsOf(region);
   // 上下文取该模型的**最大档**（模型表 context_config 的 1M/400K/200K）。
@@ -636,7 +639,7 @@ async function runOnce(account, payload, onChunk, opts, meter) {
     // 的盲等会变成每 6s（content deadline）紧循环重撞上游
     if (!skipFirstSleep || !statusUsable) {
       const waitMs = queuePollIntervalMs(throttleRetryMs(message));
-      await sleep(Math.min(waitMs, remaining) + Math.floor(Math.random() * 250));
+      await sleep(Math.min(waitMs, remaining) + Math.floor(Math.random() * 250), opts.signal);
       if (Date.now() >= queueDeadline) return 'giveup';
     }
     // 盲等重发（没查状态也要重签名）——复用 headers 会被判 103 Duplicate
@@ -648,7 +651,9 @@ async function runOnce(account, payload, onChunk, opts, meter) {
       queueType: queueTypeOf(message),
       requestId: activeSetId, // 当前修复轮自己的槽位键（首轮 = send() 下发的那份）
       agent,
+      signal: opts.signal,
     }).catch(() => null);
+    providerAbort.throwIfAborted(opts.signal);
     // 排队等待是分钟级行为，没有日志就没法排障（实测 2026-10-30：27s 失败的
     // 请求看不到 status 返回了什么）。每轮一行，排队事件本身低频。
     console.warn(`[qoder] 排队等待 status=${st ? st.state : 'unavailable'}`
@@ -710,6 +715,7 @@ async function runOnce(account, payload, onChunk, opts, meter) {
       const candidates = constants.chatStreamCandidates(region);
       // 排队状态查询打「本次尝试实际用的主机」——队列跟着主机走
       let statusOrigin = '';
+      let onCallerAbort = null;
       const down = (inner) => { sent = true; onChunk(inner); };
       // 单次尝试封装：排队放行后用**同一份加密请求体**（同一个 request_set_id）
       // 原样重发，四个状态标志随之复位
@@ -719,6 +725,12 @@ async function runOnce(account, payload, onChunk, opts, meter) {
         // 识别到错误帧就立刻中止上游：Qoder 零额度时是**挂起**而不是报错，
         // 不主动断就要等 socket 空闲超时（600s），客户端早已超时。
         const ac = new AbortController();
+        onCallerAbort = () => ac.abort(opts.signal.reason);
+        if (opts.signal) {
+          opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+          if (opts.signal.aborted) onCallerAbort();
+        }
+        const attemptSignal = ac.signal;
         const deliver = gate ? (inner) => gate.onInner(inner) : down;
         const onInner = (inner) => {
           if (firstErr) return;
@@ -757,7 +769,7 @@ async function runOnce(account, payload, onChunk, opts, meter) {
         };
         return postWithFallback(candidates, (url) => {
           statusOrigin = new URL(url).origin;
-          return chat.postStream(url, encBody, headers, onInner, { signal: ac.signal, agent });
+          return chat.postStream(url, encBody, headers, onInner, { signal: attemptSignal, agent });
           // 换主机的守卫用 **sawUp**（上游真的送来过数据）而不是「已到达下游」：
           // 缓冲门把正文扣住时「到达下游」恒为 false，用它会让「已经收到正文、
           // 连接随后断了」的请求去切备用主机，从而把两段内容拼在一起。
@@ -788,6 +800,8 @@ async function runOnce(account, payload, onChunk, opts, meter) {
         let res = null;
         let attemptErr = null;
         try { res = await attemptStream(); } catch (e) { attemptErr = e; }
+        finally { if (opts.signal) opts.signal.removeEventListener('abort', onCallerAbort); }
+        providerAbort.throwIfAborted(opts.signal);
         // 排队等待判定，两种形态：
         //   信封型：错误帧 / 错误体里带 10605 / isQueued 等（带 !sawUp 守卫——
         //           吐过帧之后 raw 里有模型输出，正文讨论到 10605 不能当排队）；
@@ -884,7 +898,7 @@ async function runOnce(account, payload, onChunk, opts, meter) {
           constants.chatStreamCandidates(region),
           (url) => {
             statusOrigin = new URL(url).origin;
-            return chat.post(url, encBody, headers, { agent });
+            return chat.post(url, encBody, headers, { agent, signal: opts.signal });
           },
         );
       } catch (e) { attemptErr = e; }
@@ -1080,6 +1094,7 @@ function noRegionAccountError(region) {
 }
 
 async function send(payload, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const tried = new Set();
   const errors = [];
   const model = payload && payload.model ? String(payload.model).replace(/^qoder\//, '') : '';
@@ -1116,7 +1131,7 @@ async function send(payload, onChunk, opts = {}) {
     // 直接拒。只有「禁用/熔断/在途满」这类要人介入的才立刻报 503。
     const av = channelPool.availability(CHANNEL, usable, { model });
     if (av.softOnly && av.nextInMs > 0 && av.nextInMs <= QUEUE_PATIENCE_MS) {
-      await sleep(av.nextInMs);
+      await sleep(av.nextInMs, opts.signal);
       sel = channelPool.pickCandidate(CHANNEL, usable, { exclude: tried, sessionKey, model, expiring });
     }
     if (!sel) throw noAccountError(usable, model);
@@ -1145,6 +1160,7 @@ async function send(payload, onChunk, opts = {}) {
       }
       return result;
     } catch (e) {
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       const code = Number(e.statusCode) || 0;
       const throttled = isThrottle(e.message);
       // 失败喂池：105（Login expired）按 401 进防误杀计数；额度类业务码
@@ -1186,7 +1202,7 @@ async function send(payload, onChunk, opts = {}) {
           // 还有预算：等一个短间隔让上游侧翻页，再按可用列表轮转。
           // **绕过 pickCandidate 的冷却过滤**——冷却只是防打爆的观测，
           // 不是上游的判决，排队期间它会挡住本该发出去的尝试。
-          await sleep(QUEUE_RETRY_STEP_MS);
+          await sleep(QUEUE_RETRY_STEP_MS, opts.signal);
           tried.clear();
           const idx = i % usable.length;
           const cand = usable[idx];
@@ -1268,7 +1284,7 @@ function throttleError(nextInMs) {
   return err;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
+const sleep = (ms, signal) => providerAbort.sleep(ms, signal);
 
 /**
  * 模型列表：问服务端，失败回落静态表。

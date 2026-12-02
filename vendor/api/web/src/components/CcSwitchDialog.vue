@@ -574,7 +574,7 @@ defineExpose({ openDialog })
   line-height: 16px;
 }
 .src-tag-warn {
-  background: rgba(217, 119, 6, 0.14);
+  background: var(--lab-warn-dim);
   color: var(--lab-warn);
 }
 

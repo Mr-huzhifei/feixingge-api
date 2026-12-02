@@ -22,6 +22,7 @@ const routes = [
   {
     method: 'GET',
     path: '',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: ({ res, req }) => {
       const raw = String(req.url || '');
       const limit = Math.min(500, Math.max(1, parseInt((raw.match(/[?&]limit=(\d+)/) || [])[1] || '200', 10) || 200));
@@ -32,6 +33,7 @@ const routes = [
   {
     method: 'GET',
     path: '/stream',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: ({ res, req }) => {
       const filter = filterOf(req);
       const unsub = logbuffer.shared.subscribe((e) => {

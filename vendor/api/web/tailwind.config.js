@@ -3,10 +3,20 @@ export default {
   content: ['./index.html', './src/**/*.{vue,js,ts,jsx,tsx}'],
   theme: {
     extend: {
-      // 浅色控制台。slate 槽位恢复 Tailwind 原生语义（数字越大越深）：
-      // 全站已有 100+ 处 text-slate-400/500 这类工具类，原生值本身就是
-      // 浅色语义（400 辅助文字 / 500 次级 / 900 正文深字），不再重映射。
-      // 新增页面继续用 slate-*，不要改成语义色名——那等于把这层约定废掉。
+      colors: {
+        slate: Object.fromEntries([50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950].map((step) => [
+          step,
+          `rgb(var(--tw-slate-${step}) / <alpha-value>)`,
+        ])),
+        red: Object.fromEntries([400, 600, 700].map((step) => [step, `rgb(var(--tw-red-${step}) / <alpha-value>)`])),
+        orange: Object.fromEntries([400, 500, 700].map((step) => [step, `rgb(var(--tw-orange-${step}) / <alpha-value>)`])),
+        amber: Object.fromEntries([500, 700].map((step) => [step, `rgb(var(--tw-amber-${step}) / <alpha-value>)`])),
+        green: Object.fromEntries([500, 700].map((step) => [step, `rgb(var(--tw-green-${step}) / <alpha-value>)`])),
+        emerald: Object.fromEntries([600, 700].map((step) => [step, `rgb(var(--tw-emerald-${step}) / <alpha-value>)`])),
+        cyan: { 700: 'rgb(var(--tw-cyan-700) / <alpha-value>)' },
+        blue: { 600: 'rgb(var(--tw-blue-600) / <alpha-value>)' },
+        purple: { 500: 'rgb(var(--tw-purple-500) / <alpha-value>)' },
+      },
       fontFamily: {
         // 数值 / ID / 日志：等宽承载，列对齐后表格读感稳定
         // 仅系统字体，无网络字体（零外部依赖）

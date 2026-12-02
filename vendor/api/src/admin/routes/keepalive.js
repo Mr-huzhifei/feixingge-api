@@ -126,6 +126,7 @@ const routes = [
     // 管理端的私有配置页，脱敏回显反而没法核对；审计日志不记 url。
     method: 'GET',
     path: '/notify',
+    admin: true, // webhook url 本身就是发消息的凭证，viewer 不可读
     handler: async ({ res }) => {
       const cfg = notify.loadConfig();
       sendJSON(res, 200, {

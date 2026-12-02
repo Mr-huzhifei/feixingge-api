@@ -1627,6 +1627,7 @@ import { remainText, remainColor } from '@/utils/remain'
 import { traeworkApi } from '@/api/traework'
 import { workbuddyApi, type WorkBuddyDashAccount, type WorkBuddyCreditRow, type WorkBuddyRestriction } from '@/api/workbuddy'
 import { regionStore, regionParam, isIntlRegion } from '@/stores/region'
+import { themeStore } from '@/stores/theme'
 import { watch as vueWatch } from 'vue'
 import type {
   TraeworkCreditRow, TraeworkDashboard, TraeworkCreditRecord, TraeworkDashAccount,
@@ -2828,8 +2829,19 @@ watch([isQw, isTw, isQd, isWb], () => { refresh() })
 vueWatch(() => regionStore.current, () => {
   if (isTw.value || isQd.value || isWb.value) refresh()
 })
+const unsubscribeTheme = themeStore.onChange(() => {
+  requestAnimationFrame(() => {
+    renderChart()
+    renderTwChart()
+    renderQdChart()
+    renderWbChart()
+    renderQwTokenChart()
+    renderQwChart()
+  })
+})
 
 onBeforeUnmount(() => {
+  unsubscribeTheme()
   window.removeEventListener('resize', onResize)
   if (wbTick) { clearInterval(wbTick); wbTick = null }
   reqChart?.dispose()

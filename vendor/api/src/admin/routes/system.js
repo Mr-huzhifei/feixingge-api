@@ -385,6 +385,7 @@ const routes = [
     // 备份的目的是「换机/重装时把配置带走」，账本要整目录拷贝。
     method: 'GET',
     path: '/backup',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: async ({ res }) => {
       const fs = require('fs');
       const path = require('path');

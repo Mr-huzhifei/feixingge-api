@@ -4,7 +4,9 @@ const { currentUser, audit } = require('./auth');
 const routes = [];
 
 function register(method, pattern, handler, opts = {}) {
-  routes.push({ method, pattern, handler, public: !!opts.public });
+  // write / admin 也要带上：只存 public 会让 route 上标的这两个标志在 handle()
+  // 里恒为 undefined（write 白名单失效、admin-only GET 对 viewer 放行）。
+  routes.push({ method, pattern, handler, public: !!opts.public, write: !!opts.write, admin: !!opts.admin });
 }
 
 function mount(prefix, table) {
@@ -99,6 +101,14 @@ async function handle(req, res, pathname) {
     // `write: true` 白名单即可。
     if (req.method !== 'GET' && user.role !== 'admin' && !hit.route.write) {
       audit(user.username, 'forbidden_write', pathname, `role=${user.role}`);
+      return sendJSON(res, 403, { error: 'admin_only' });
+    }
+    // 少数 GET 也必须 admin：会消耗真实积分（billing-check）、会写账号库
+    // （web-accounts/login/poll），或响应里带明文凭证（system/backup 含
+    // keys.json 明文与口令哈希、logs 可能含启动时打印的口令）。route 上标
+    // `admin: true` 即可，不让各 handler 自己记得判。
+    if (hit.route.admin && user.role !== 'admin') {
+      audit(user.username, 'forbidden_read', pathname, `role=${user.role}`);
       return sendJSON(res, 403, { error: 'admin_only' });
     }
     req.user = user;

@@ -18,6 +18,7 @@ const c = require('./constants');
 const cosy = require('./cosy');
 const { normalizeUsageCache } = require('../usage-norm');
 const { contentText } = require('../images');
+const providerAbort = require('../provider-abort');
 const { payloadError, envelopeStatus, throttleRetryMs } = require('../upstream-errors');
 
 const TIMEOUT_MS = 600000;
@@ -588,13 +589,33 @@ function hasPayload(text) {
 
 /** 发一次推理请求，返回 { status, headers, raw }。opts.agent 出站代理（E 包接线） */
 function post(url, body, headers, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL(url);
+    let settled = false;
+    let req;
+    let clearFb = () => {};
+    let clearContent = () => {};
+    let idle = { clear: () => {}, note: () => {} };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearFb();
+      clearContent();
+      idle.clear();
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
     // 识别到的错误帧（限流信封等）。与 postStream 一样要**当场中止**，
     // 否则上游的「先回信封再沉默」会被计时器掐成无信息的网络错误。
     let firstErr = null;
     let rawAll = '';
-    const req = https.request({
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname + u.search,
       method: 'POST',
@@ -606,6 +627,7 @@ function post(url, body, headers, opts = {}) {
       let sawContent = false;
       const dec = new StringDecoder('utf8');
       res.on('data', (x) => {
+        if (settled) return;
         clearFb(); idle.note();
         const text = dec.write(x);
         buf += text;
@@ -632,27 +654,30 @@ function post(url, body, headers, opts = {}) {
         }
       });
       res.on('end', () => {
+        if (settled) return;
         clearFb(); clearContent(); idle.clear();
         buf += dec.end();
         rawAll = buf;
-        resolve({ status: res.statusCode, headers: res.headers, raw: buf, firstErr });
+        finish(resolve, { status: res.statusCode, headers: res.headers, raw: buf, firstErr });
       });
       res.on('error', (e) => {
         clearFb(); clearContent(); idle.clear();
         // 我们自己 destroy 造成的 error 不是失败：firstErr 才是真原因
-        if (firstErr) { resolve({ status: res.statusCode, headers: res.headers, raw: buf, firstErr }); return; }
-        reject(e);
+        if (firstErr) { finish(resolve, { status: res.statusCode, headers: res.headers, raw: buf, firstErr }); return; }
+        finish(reject, e);
       });
     });
     // 计时器**从请求写出时开始**，不是从响应头开始：上游被限流时可能连响应头
     // 都不给，那种情况下 socket 空闲超时（600s）才会兜底，而客户端早就断了。
-    let clearFb = () => {};
-    let clearContent = () => {};
     clearFb = armFirstByte(req);
     clearContent = armContentDeadline(req);
-    const idle = armReadIdle(req);
-    req.on('error', (e) => { clearFb(); clearContent(); idle.clear(); reject(e); });
+    Object.assign(idle, armReadIdle(req));
+    req.on('error', (e) => { clearFb(); clearContent(); idle.clear(); finish(reject, e); });
     req.on('timeout', () => { req.destroy(new Error('qoder upstream timeout')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });
@@ -665,15 +690,33 @@ function postStream(url, body, headers, onChunk, opts = {}) {
     // 一次只结算一次：中止（abort）会同时触发 req 的 'error' 与 res 的
     // 'error'/'end'，没有这个守卫会把 promise 结算两遍（第二遍被静默忽略，
     // 但状态可能已经错了）。
+    providerAbort.throwIfAborted(opts.signal);
     let settled = false;
     let aborted = false;
+    let clearFb = () => {};
+    let clearContent = () => {};
+    let idle = { clear: () => {}, note: () => {} };
     let status = null;
     let respHeaders = null;
     let rawAll = '';
-    const settle = (fn, v) => { if (settled) return; settled = true; fn(v); };
+    let req;
+    const onAbort = (signal = opts.signal) => {
+      aborted = true;
+      clearFb();
+      clearContent();
+      idle.clear();
+      try { req.destroy(providerAbort.abortError(signal)); } catch (e) { /* already closed */ }
+      settle(resolve, abortedResult());
+    };
+    const settle = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(v);
+    };
     const abortedResult = () => ({ status, headers: respHeaders, raw: rawAll, aborted: true });
 
-    const req = https.request({
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname + u.search,
       method: 'POST',
@@ -735,11 +778,9 @@ function postStream(url, body, headers, onChunk, opts = {}) {
       });
     });
     // 与 post 同理：从请求写出时开始计时，覆盖「连响应头都不给」的挂起
-    let clearFb = () => {};
-    let clearContent = () => {};
     clearFb = armFirstByte(req);
     clearContent = armContentDeadline(req);
-    const idle = armReadIdle(req);
+    Object.assign(idle, armReadIdle(req));
     req.on('error', (e) => {
       clearFb();
       clearContent();
@@ -752,15 +793,8 @@ function postStream(url, body, headers, onChunk, opts = {}) {
     // （600s），客户端早已超时。中止时**resolve 而不是 reject**：调用方手里
     // 已经有 firstErr，reject 会把它盖成一个无信息的网络错误。
     if (opts.signal) {
-      const onAbort = () => {
-        aborted = true;
-        clearFb();
-        clearContent();
-        idle.clear();
-        try { req.destroy(); } catch (e) { /* 已结束 */ }
-      };
+      opts.signal.addEventListener('abort', onAbort, { once: true });
       if (opts.signal.aborted) onAbort();
-      else opts.signal.addEventListener('abort', onAbort, { once: true });
     }
     req.write(body);
     req.end();
@@ -881,13 +915,26 @@ function parseQueueStatus(raw) {
  * @param {string} origin 推理请求实际用到的主机 origin（队列跟着主机走）
  * @param {object} headers cosy.buildHeaders 的产物（body 传空串签名）
  */
-function getQueueStatus(origin, headers, { modelKey, queueType, requestId, agent }) {
+function getQueueStatus(origin, headers, { modelKey, queueType, requestId, agent, signal }) {
+  providerAbort.throwIfAborted(signal);
   const path = `/algo/api/v2/service/ask/queue/status?requestSetId=${encodeURIComponent(requestId)}`
     + `&modelKey=${encodeURIComponent(modelKey)}&queueType=${encodeURIComponent(queueType || 'p3')}`;
   return new Promise((resolve) => {
     let u;
     try { u = new URL(origin); } catch (e) { return resolve(null); }
-    const req = https.request({
+    let settled = false;
+    let req;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => {
+      if (req) req.destroy(providerAbort.abortError(signal));
+      finish(null);
+    };
+    req = https.request({
       hostname: u.hostname,
       path,
       method: 'GET',
@@ -897,11 +944,15 @@ function getQueueStatus(origin, headers, { modelKey, queueType, requestId, agent
     }, (res) => {
       let buf = '';
       res.on('data', (c) => { if (buf.length < 65536) buf += c; });
-      res.on('end', () => resolve(res.statusCode === 200 ? parseQueueStatus(buf) : null));
-      res.on('error', () => resolve(null));
+      res.on('end', () => finish(res.statusCode === 200 ? parseQueueStatus(buf) : null));
+      res.on('error', () => finish(null));
     });
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => finish(null));
+    req.on('timeout', () => { req.destroy(); finish(null); });
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) return onAbort();
+    }
     req.end();
   });
 }

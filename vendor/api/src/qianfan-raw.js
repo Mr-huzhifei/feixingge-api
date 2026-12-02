@@ -16,6 +16,7 @@
 // 凭证与对话完全共用 web-pool：同一个账号池、同一套冷却/熔断。
 const https = require('https');
 const webPool = require('./web-pool');
+const providerAbort = require('./provider-abort');
 
 const HOST = webPool.GATEWAY_HOST;
 const BASE = '/gateway/v2';
@@ -78,14 +79,26 @@ function buildRequest(payload, stream) {
   return body;
 }
 
-function requestStream(token, body, onChunk) {
+function requestStream(token, body, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL('https://' + HOST + BASE + CHAT_PATH);
     const payload = JSON.stringify(body);
     let sent = false;
     let settled = false;
-    const finish = (fn, v) => { if (!settled) { settled = true; fn(v); } };
-    const req = https.request({
+    let req;
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(v);
+    };
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname,
       method: 'POST',
@@ -114,6 +127,7 @@ function requestStream(token, body, onChunk) {
       const dec = new StringDecoder('utf8');
       let buf = '';
       res.on('data', (chunk) => {
+        if (settled) return;
         buf += dec.write(chunk);
         let idx;
         while ((idx = buf.indexOf('\n')) >= 0) {
@@ -136,6 +150,7 @@ function requestStream(token, body, onChunk) {
         }
       });
       res.on('end', () => {
+        if (settled) return;
         buf += dec.end();
         const tail = buf.trim();
         if (tail.startsWith('data:')) {
@@ -149,16 +164,34 @@ function requestStream(token, body, onChunk) {
     });
     req.on('error', (e) => finish(reject, e));
     req.on('timeout', () => { req.destroy(); finish(reject, new Error('qianfan: timeout')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(payload);
     req.end();
   });
 }
 
-function requestJSON(token, body) {
+function requestJSON(token, body, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL('https://' + HOST + BASE + CHAT_PATH);
     const payload = JSON.stringify(body);
-    const req = https.request({
+    let settled = false;
+    let req;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname,
       method: 'POST',
@@ -179,13 +212,17 @@ function requestJSON(token, body) {
         if (res.statusCode >= 400) {
           const e = new Error(`qianfan ${res.statusCode}: ${b.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
           e.statusCode = res.statusCode;
-          return reject(e);
+          return finish(reject, e);
         }
-        try { resolve(JSON.parse(b)); } catch (e) { reject(new Error('qianfan: 响应不是 JSON')); }
+        try { finish(resolve, JSON.parse(b)); } catch (e) { finish(reject, new Error('qianfan: 响应不是 JSON')); }
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('qianfan: timeout')); });
+    req.on('error', (e) => finish(reject, e));
+    req.on('timeout', () => { req.destroy(); finish(reject, new Error('qianfan: timeout')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(payload);
     req.end();
   });
@@ -198,6 +235,7 @@ function requestJSON(token, body) {
  * 不存在 = 非流式：返回聚合后的 OpenAI chat.completion 对象。
  */
 async function send(payload, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const stream = !!onChunk;
   const body = buildRequest(payload, stream);
 
@@ -211,7 +249,13 @@ async function send(payload, onChunk, opts = {}) {
     if (opts.onAccount) {
       try { opts.onAccount(p.account.name || p.account.nickname || `账号 ${id}`); } catch (e) { /* 上报失败不影响请求 */ }
     }
-    const t = await webPool.getToken(p.account);
+    let t;
+    try { t = await webPool.getToken(p.account); }
+    catch (e) {
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
+      throw e;
+    }
+    providerAbort.throwIfAborted(opts.signal);
     if (!t.ok) {
       lastErr = Object.assign(new Error(t.error || '取 token 失败'), { statusCode: t.expired ? 401 : 502 });
       webPool.markFailure(id, { status: lastErr.statusCode, message: lastErr.message, model: body.model });
@@ -222,14 +266,15 @@ async function send(payload, onChunk, opts = {}) {
     }
     try {
       if (stream) {
-        await requestStream(t.token, body, onChunk);
+        await requestStream(t.token, body, onChunk, { signal: opts.signal });
         webPool.markSuccess(id);
         return { streamed: true };
       }
-      const out = await requestJSON(t.token, body);
+      const out = await requestJSON(t.token, body, { signal: opts.signal });
       webPool.markSuccess(id);
       return out;
     } catch (e) {
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       const st = Number(e.statusCode) || 0;
       webPool.markFailure(id, { status: st, message: e.message, model: body.model });
       lastErr = e;

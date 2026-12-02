@@ -409,6 +409,7 @@ const routes = [
     // 轮询登录状态。成功时把 cookie 落库并清空暂存——同一份凭证不能入库两次。
     method: 'GET',
     path: '/login/poll',
+    admin: true, // GET 但有副作用或含凭证：viewer 不可调（router.js 统一判）
     handler: async ({ res, req }) => {
       const s = loginBrowser.snapshot();
       if (s.status === 'success' && s.has_cookie) {

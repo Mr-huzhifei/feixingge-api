@@ -254,7 +254,7 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid var(--lab-border);
 }
 .setup-row:last-child {
   border-bottom: none;

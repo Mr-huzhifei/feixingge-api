@@ -21,6 +21,7 @@ const https = require('https');
 const crypto = require('crypto');
 const c = require('./constants');
 const { StringDecoder } = require('string_decoder');
+const providerAbort = require('../provider-abort');
 
 const CONNECT_TIMEOUT_MS = Number(process.env.DUMATE_TRAEWORK_REMOTE_CONNECT_MS || 15000);
 const FIRST_EVENT_MS = Number(process.env.DUMATE_TRAEWORK_REMOTE_FIRST_EVENT_MS || 120000);
@@ -399,6 +400,7 @@ function agentOf(auth) {
  * 返回 { ok, sessionId, messageId, error, status }。
  */
 function createSession(auth, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const base = remoteBaseOf(auth.region);
   if (!base) return Promise.resolve({ ok: false, error: 'remote 链路国际版基址未实测，暂不支持国际账号' });
   const mode = opts.mode === 'work' ? 'work' : 'code';
@@ -447,7 +449,19 @@ function createSession(auth, opts = {}) {
     try { agent = agentOf(auth); } catch (e) { return resolve({ ok: false, error: e.message }); }
     const u = new URL(base + '/chat_sessions');
     const payload = JSON.stringify(body);
-    const req = https.request({
+    let settled = false;
+    let req;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => {
+      if (req) req.destroy(providerAbort.abortError(opts.signal));
+      finish({ ok: false, error: 'request cancelled', aborted: true });
+    };
+    req = https.request({
       hostname: u.hostname, path: u.pathname, method: 'POST',
       headers: { ...remoteHeaders(auth, { stream: false }), 'Content-Length': Buffer.byteLength(payload) },
       timeout: CONNECT_TIMEOUT_MS,
@@ -457,20 +471,25 @@ function createSession(auth, opts = {}) {
       res.on('data', (d) => chunks.push(d));
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
+        if (settled) return;
         if (res.statusCode >= 400) {
-          return resolve({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode} ${raw.slice(0, 300)}` });
+          return finish({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode} ${raw.slice(0, 300)}` });
         }
         let data = null;
         try { data = JSON.parse(raw); } catch (e) { /* 非 JSON */ }
         const d = (data && (data.data || data.Result || data)) || {};
         const sid = String(d.chat_session_id || '');
         const mid = String(d.message_id || '');
-        if (!sid || !mid) return resolve({ ok: false, status: res.statusCode, error: `create_session 缺 id: ${raw.slice(0, 200)}` });
-        resolve({ ok: true, sessionId: sid, messageId: mid, effort: manual ? manual.effort : null, maxMode, raw: d });
+        if (!sid || !mid) return finish({ ok: false, status: res.statusCode, error: `create_session 缺 id: ${raw.slice(0, 200)}` });
+        finish({ ok: true, sessionId: sid, messageId: mid, effort: manual ? manual.effort : null, maxMode, raw: d });
       });
     });
-    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* 已结束 */ } resolve({ ok: false, error: 'connect timeout' }); });
-    req.on('error', (e) => resolve({ ok: false, error: e.message }));
+    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* 已结束 */ } finish({ ok: false, error: 'connect timeout' }); });
+    req.on('error', (e) => finish({ ok: false, error: e.message, aborted: providerAbort.isAborted(e, opts.signal) }));
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(payload);
     req.end();
   });
@@ -592,6 +611,7 @@ function normEventName(name) {
 }
 
 function streamEvents(auth, sessionId, messageId, onEvent, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const base = remoteBaseOf(auth.region);
   if (!base) return Promise.resolve({ ok: false, error: 'remote 链路国际版未支持' });
   return new Promise((resolve) => {
@@ -599,26 +619,45 @@ function streamEvents(auth, sessionId, messageId, onEvent, opts = {}) {
     try { agent = agentOf(auth); } catch (e) { return resolve({ ok: false, error: e.message }); }
     const u = new URL(`${base}/chat_sessions/${encodeURIComponent(sessionId)}/events`);
     u.searchParams.set('reply_to_message_id', messageId);
-    const req = https.request({
+    let settled = false;
+    let req;
+    let response = null;
+    let firstTimer = null;
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(firstTimer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      if (response) { try { response.destroy(); } catch (e) { /* already closed */ } }
+      resolve(value);
+    };
+    const onAbort = () => {
+      if (req) req.destroy(providerAbort.abortError(opts.signal));
+      settle({ ok: false, error: 'request cancelled', aborted: true });
+      if (typeof opts.onAbort === 'function') {
+        try { Promise.resolve(opts.onAbort()).catch(() => {}); } catch (e) { /* best effort */ }
+      }
+    };
+    req = https.request({
       hostname: u.hostname, path: u.pathname + u.search, method: 'GET',
       headers: remoteHeaders(auth, { stream: true }),
       timeout: 0, // 长流不设总超时；首事件超时自己管
       ...(agent ? { agent } : {}),
     }, (res) => {
+      response = res;
+      if (settled) { res.destroy(); return; }
       if (res.statusCode >= 400) {
         const chunks = [];
         res.on('data', (d) => chunks.push(d));
-        res.on('end', () => resolve({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode} ${Buffer.concat(chunks).toString('utf8').slice(0, 300)}` }));
+        res.on('end', () => settle({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode} ${Buffer.concat(chunks).toString('utf8').slice(0, 300)}` }));
         res.resume();
         return;
       }
       const dec = new StringDecoder('utf8');
       let buf = '';
       let firstEventSeen = false;
-      let settleGuard = false;
-      const settle = (v) => { if (settleGuard) return; settleGuard = true; clearTimeout(firstTimer); try { res.destroy(); } catch (e) { /* 已结束 */ } resolve(v); };
       // 首事件超时：排队/心跳帧不算模型活动——remote 会先吐 queue/heartbeat
-      const firstTimer = setTimeout(() => {
+      firstTimer = setTimeout(() => {
         settle({ ok: false, error: `首事件超时（${FIRST_EVENT_MS}ms 内无任何模型事件）` });
       }, FIRST_EVENT_MS);
       if (firstTimer.unref) firstTimer.unref();
@@ -654,6 +693,7 @@ function streamEvents(auth, sessionId, messageId, onEvent, opts = {}) {
         try { onEvent({ event: n, data }); } catch (e) { /* 消费方异常不掐流 */ }
       };
       res.on('data', (chunk) => {
+        if (settled) return;
         buf += dec.write(chunk);
         let idx;
         while ((idx = buf.indexOf('\n\n')) >= 0) {
@@ -672,8 +712,12 @@ function streamEvents(auth, sessionId, messageId, onEvent, opts = {}) {
       });
       res.on('error', (e) => settle({ ok: false, error: e.message }));
     });
-    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* 已结束 */ } });
-    req.on('error', (e) => resolve({ ok: false, error: e.message }));
+    req.on('timeout', () => { try { req.destroy(); } catch (e) { /* 已结束 */ } settle({ ok: false, error: 'timeout' }); });
+    req.on('error', (e) => settle({ ok: false, error: e.message, aborted: providerAbort.isAborted(e, opts.signal) }));
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.end();
   });
 }
@@ -802,12 +846,17 @@ function remoteUsageOf(u) {
 async function runTurn(auth, opts = {}) {
   const cs = await createSession(auth, opts);
   if (!cs.ok) return { ok: false, error: cs.error, status: cs.status };
+  const eventOpts = {
+    ...opts,
+    onAbort: opts.onAbort || (() => stopSession(auth, cs.sessionId, cs.messageId)),
+  };
   const events = [];
   const sr = await streamEvents(auth, cs.sessionId, cs.messageId, (ev) => {
     events.push(ev);
     if (opts.onEvent) { try { opts.onEvent(ev); } catch (e) { /* 上报失败不影响流 */ } }
-  }, opts);
+  }, eventOpts);
   if (!sr.ok) {
+    if (sr.aborted || (opts.signal && opts.signal.aborted)) throw providerAbort.abortError(opts.signal);
     // 上游事件里的 error 已在 events 里（error 事件优先于传输层错误）
     const errEv = events.find((e) => e.event === 'error');
     if (errEv) {

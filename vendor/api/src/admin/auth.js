@@ -309,7 +309,13 @@ function parseCookies(req) {
   const raw = req.headers.cookie || '';
   for (const part of raw.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const v = part.slice(i + 1).trim();
+    // 同域其他应用写入的 cookie 可能带非法 %（如 x=%ZZ）：decodeURIComponent
+    // 会抛 URIError，让每个鉴权请求都 500。解码失败就保留原文。
+    let dv = v;
+    try { dv = decodeURIComponent(v); } catch (e) { /* 原样保留 */ }
+    out[part.slice(0, i).trim()] = dv;
   }
   return out;
 }

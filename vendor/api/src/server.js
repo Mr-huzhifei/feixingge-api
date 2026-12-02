@@ -198,6 +198,8 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           ? require('./workbuddy')
           : require('./qwenwork');
   const wantStream = !!payload.stream;
+  const signal = req._signal;
+  if (signal?.aborted || res.destroyed) return;
 
   // 请求 id 在这里就定下来：埋点与积分归因两边都要用同一个值才能配对。
   // 归因要等 1.5s 结算，时间戳对不上；靠时间猜会让同秒内的两条请求互相串账。
@@ -244,7 +246,7 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
   // 把它写成响应头，四种协议入口（OpenAI / Responses / Anthropic / Google）
   // 都经过这里，不必各改一遍 writeHead。
   const onDegraded = (text) => {
-    if (!text) return;
+    if (!text || signal?.aborted) return;
     req._degraded = String(text);
     // 降级只在**第二次尝试成功后**才确定，而三个翻译器有些一进函数就
     // writeHead(200)。所以头已发出时改用 SSE 注释帧把事实给客户端——
@@ -259,11 +261,11 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
     // TRAE 宝身份标记（2026-11-03）：resolve() 把 `traebao/` 前缀剥掉后才到
     // provider 手里，send() 靠 payload.model 认不出身份——显式经 opts 传。
     if (route.personalAssistant) req._personalAssistant = true;
-    const providerOpts = { reqId, onAccount, onModel, onLink, onDegraded, region: ctx.region || '', personalAssistant: !!route.personalAssistant };
+    const providerOpts = { signal, reqId, onAccount, onModel, onLink, onDegraded, region: ctx.region || '', personalAssistant: !!route.personalAssistant };
     if (!wantStream) {
       // traework 的 send 第二参是 onChunk；不传即为非流式聚合
-      const result = await provider.send(payload, undefined, providerOpts);
-      const out = kind === 'openai' ? result : result;
+      const out = await provider.send(payload, undefined, providerOpts);
+      if (signal?.aborted || res.destroyed) return;
       // 降级头：非流式整包还没发头时补进真正的响应头（流式若已发头，
       // onDegraded 已改用 SSE 注释帧给出事实）。
       if (req._degraded && !res.headersSent) res.setHeader('X-Trae-Degraded', req._degraded);
@@ -392,9 +394,19 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
       }, 5000);
     }
 
+    const abortStream = () => {
+      if (pingTimer) clearInterval(pingTimer);
+      try { shim.unpipe(res); } catch (e) { /* already detached */ }
+      try { shim.destroy(); } catch (e) { /* already closed */ }
+      done(null, 499, { error: 'client_disconnected' });
+    };
+    signal?.addEventListener('abort', abortStream, { once: true });
+    res.once('close', () => signal?.removeEventListener('abort', abortStream));
+
     (async () => {
       try {
         await provider.send(payload, (inner) => {
+          if (signal?.aborted || res.destroyed || shim.destroyed || shim.writableEnded) return;
           if (inner === '[DONE]') {
             // 按 OpenAI 规范补发结束标记再关流。千问上游本身不发
             // `data: [DONE]`（它用 event:finish 收尾），但客户端按规范等这个
@@ -431,12 +443,13 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
         // 只有这里没有——不补上，千问的流式请求就不进请求日志。
         if (kind === 'openai') done(reqlog.usageFromSSE(seen), 200);
       } catch (e) {
+        if (signal?.aborted || res.destroyed) return;
         // 顺序很关键：**先 unpipe 再 end**。
         if (pingTimer) clearInterval(pingTimer);
         // shim 已经 pipe 到 res，若直接 shim.end()，pipe 会把 res 一并结束
         // （发成 200 空响应），等想回 4xx JSON 时头已发出、改不回来了。
         try { shim.unpipe(res); } catch (e2) { /* 未 pipe */ }
-        const status = e.statusCode || 502;
+        const status = upstreamErrorStatus(e.statusCode);
         // 先挂到 req 上：翻译器会在下面的 emit('error') 里**同步**收尾并调用
         // done，那时再传 extra 已经晚了（见 done 的注释）。
         req._streamError = e.message;
@@ -462,7 +475,7 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           // 会被静默丢掉，于是所有直连通道的错误在埋点里都是 err 为空。
           done(null, status, { error: e.message });
           try {
-            sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
+            sendProtocolError(res, status, e.message, kind);
           } catch (e2) { /* 已结束 */ }
           return;
         }
@@ -474,9 +487,18 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           // Node 会抛未捕获异常打挂进程。先补空监听兜底再 emit。
           try {
             if (shim.listenerCount('error') === 0) shim.on('error', () => { /* 兜底：无监听者时不崩 */ });
-            shim.emit('error', e);
+            const safeError = Object.assign(new Error(e.message), {
+              statusCode: status,
+              ...(Number(e.retryAfterMs) > 0 ? { retryAfterMs: Number(e.retryAfterMs) } : {}),
+            });
+            shim.emit('error', safeError);
           } catch (e2) {
             try { shim.end(); } catch (e3) { /* 已结束 */ }
+          } finally {
+            // Every translator has now emitted its protocol failure/terminal event;
+            // close the intermediary stream as well so providers see a finished leg.
+            try { shim.destroy(); } catch (e2) { /* 已结束 */ }
+            try { if (!res.writableEnded && !res.destroyed) res.end(); } catch (e2) { /* 已结束 */ }
           }
         } else {
           // OpenAI 路径（无翻译器）：直接把错误帧按 OpenAI 规范写进流再关。
@@ -484,19 +506,27 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
           // 不写的话就是裸关闭，客户端只能报「响应未完成」。
           try {
             if (!res.writableEnded && !res.destroyed) {
-              res.write(`data: ${JSON.stringify({ error: { message: e.message, type: 'api_error', code: status } })}\n\n`);
-              res.write('data: [DONE]\n\n');
+              const anthropicError = kind === 'anthropic'
+                ? { type: 'error', error: { type: anthErrorType(status, e.message), message: e.message } }
+                : null;
+              if (anthropicError) {
+                res.write(`event: error\ndata: ${JSON.stringify(anthropicError)}\n\n`);
+              } else {
+                res.write(`data: ${JSON.stringify({ error: { message: e.message, type: status === 429 ? 'rate_limit_error' : 'api_error', code: status } })}\n\n`);
+                res.write('data: [DONE]\n\n');
+              }
             }
           } catch (e2) { /* 写失败不打断收尾 */ }
-          try { shim.end(); } catch (e2) { /* 已结束 */ }
-          try { if (!res.writableEnded) res.end(); } catch (e2) { /* 已结束 */ }
+          try { shim.destroy(); } catch (e2) { /* 已结束 */ }
+          try { if (!res.writableEnded && !res.destroyed) res.end(); } catch (e2) { /* 已结束 */ }
         }
         // 同上一分支：错误必须交给 done，单独再调 logRequest 会被去重丢掉
         done(null, status, { error: e.message });
       }
     })();
   } catch (e) {
-    const status = e.statusCode || 502;
+    if (signal?.aborted || res.destroyed) return;
+    const status = upstreamErrorStatus(e.statusCode);
     logRequest(req, res, startedAt, info, status, null, { error: e.message });
     // 429 必须带 Retry-After：上游限流时**自己说了要等多久**
     // （retryAfterSeconds / waitTime，见 upstream-errors.throttleRetryMs）。
@@ -506,7 +536,7 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
     const extra = status === 429 && ra > 0
       ? { 'Retry-After': String(Math.ceil(ra / 1000)) }
       : null;
-    return sendJSON(res, status, { error: { message: e.message, type: 'api_error' } }, extra);
+    return sendProtocolError(res, status, e.message, kind, extra);
   }
 }
 
@@ -517,7 +547,7 @@ async function handleDirectChannel(req, res, payload, route, ctx) {
 // 客户端永久挂在半开的流上（表现为「输出突然停止」）。
 const UPSTREAM_TIMEOUT_MS = parseInt(process.env.DUMATE_UPSTREAM_TIMEOUT_MS || '600000', 10);
 
-function forwardToUpstream(portOrTarget, path, method, headers, body, callback) {
+function forwardToUpstream(portOrTarget, path, method, headers, body, callback, signal) {
   let settled = false;
   const once = (arg) => { if (!settled) { settled = true; callback(arg); } };
 
@@ -537,6 +567,7 @@ function forwardToUpstream(portOrTarget, path, method, headers, body, callback) 
     path: `${basePath}${path}`,
     method: method,
     timeout: UPSTREAM_TIMEOUT_MS,
+    signal,
     headers: {
       'Content-Type': 'application/json',
       // 千问通道要带它自己那把 Key；搭子是固定的 Bearer nokey。
@@ -590,12 +621,15 @@ function forwardToUpstream(portOrTarget, path, method, headers, body, callback) 
  * 就不再换链路——半截响应 + 换链路重来会让客户端收到两段拼接的内容。
  */
 function forwardWithFallback(portOrTarget, path, method, headers, body, clientReq, callback) {
+  const signal = clientReq._signal;
+  if (signal?.aborted) return null;
   const t = (typeof portOrTarget === 'object' && portOrTarget !== null)
     ? portOrTarget : null;
   const isDumate = !t || t.id === 'dumate';
 
   const useWebFallback = (parsedBody) => {
     const { emitter, done, ready, flush } = webFallback.callWebPool(parsedBody, {
+      signal,
       // 账号在池子选中时就回填（早于流结束），供埋点记录「实际用了哪个」。
       // 多账号轮询下只有池子知道，在埋点处猜必然是错的。
       onAccount: (name) => { if (name && clientReq) clientReq._upstreamAccount = String(name); },
@@ -607,12 +641,12 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
     if (clientReq) clientReq._credentialSource = 'web';
     // 状态码定下来再交出去：调用方拿到就 writeHead，
     // 晚一步失败就会被翻成「HTTP 200 + 空响应」
-    ready.then(() => { callback(emitter); flush(); });
+    ready.then(() => { if (!signal?.aborted) { callback(emitter); flush(); } });
     return done;
   };
 
   const tryWebFallback = (why) => {
-    if (!isDumate || !webFallback.available()) return false;
+    if (signal?.aborted || !isDumate || !webFallback.available()) return false;
     let parsed;
     try { parsed = JSON.parse(body); } catch (e) { return false; }
     log(why === 'forced'
@@ -656,7 +690,9 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
   return startForward(portOrTarget);
 
   function startForward(targetOrPort) {
+    if (signal?.aborted) return null;
     return forwardToUpstream(targetOrPort, path, method, headers, body, (upstreamRes) => {
+      if (signal?.aborted) { upstreamRes.destroy?.(); return; }
       // 后端在跑但连不上（进程刚挂 / 端口被占），或它回了错误码（凭证过期）
       const dead = upstreamRes.fakeResponse;
       const badStatus = !dead && (!upstreamRes.statusCode || upstreamRes.statusCode >= 400);
@@ -667,7 +703,7 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
         }
       }
       callback(upstreamRes);
-    });
+    }, signal);
   }
 }
 
@@ -677,34 +713,95 @@ function forwardWithFallback(portOrTarget, path, method, headers, body, clientRe
 const MAX_BODY_BYTES = Math.max(1, parseInt(process.env.DUMATE_MAX_BODY_MB || '32', 10)) * 1024 * 1024;
 
 function readBody(req) {
-  // 超限标记：鉴权预读阶段超限时已经把流读干净，这里直接短路，
-  // 不再尝试二次消费
-  if (req._bodyTooLarge) return Promise.resolve(null);
-  // 鉴权阶段可能已经为模型白名单预读过请求体；流只能消费一次，
-  // 直接返回缓存，否则 handler 拿到空串
+  if (req.aborted || req._signal?.aborted || req._bodyTooLarge) return Promise.resolve(null);
   if (typeof req._rawBody === 'string') return Promise.resolve(req._rawBody);
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (c) => {
-      size += c.length;
+    let settled = false;
+    const finish = (body) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('close', onAbort);
+      req.off('aborted', onAbort);
+      // Keep a one-shot listener after cancellation cleanup in case Node emits a
+      // late request error when destroying an incomplete upload.
+      req.once('error', () => {});
+      resolve(body);
+    };
+    const onData = (chunk) => {
+      if (req._bodyTooLarge) return;
+      size += chunk.length;
       if (size > MAX_BODY_BYTES) {
         req._bodyTooLarge = true;
         chunks.length = 0;
-        // 继续把剩余数据读干净，连接才能正常收尾；handler 统一回 413
         req.resume();
         return;
       }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8')));
+      chunks.push(chunk);
+    };
+    const onEnd = () => finish(req._bodyTooLarge ? null : Buffer.concat(chunks).toString('utf8'));
+    const onAbort = () => finish(null);
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('close', onAbort);
+    req.once('aborted', onAbort);
+    req.once('error', onAbort);
   });
 }
 
-// 请求体超限的统一出口。各端点正常错误形状不同，但 413 极少触发，
-// 统一 OpenAI 形状即可（客户端只看状态码）。
-function sendBodyTooLarge(res) {
-  return sendJSON(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } });
+function sendProtocolError(res, status, message, kind, extraHeaders) {
+  if (kind === 'anthropic') {
+    return sendJSON(res, status, { type: 'error', error: { type: anthErrorType(status, message), message } }, extraHeaders);
+  }
+  if (kind === 'google' && (status === 400 || status === 413)) {
+    return sendJSON(res, status, { error: { code: status, status: 'INVALID_ARGUMENT', message } }, extraHeaders);
+  }
+  const type = status === 429 ? 'rate_limit_error'
+    : status === 401 ? 'authentication_error'
+      : status === 403 ? 'permission_error'
+        : [400, 413, 422].includes(status) ? 'invalid_request_error' : 'api_error';
+  return sendJSON(res, status, { error: { message, type } }, extraHeaders);
+}
+
+async function readObjectBody(req, res, kind, allowEmpty = false) {
+  if (req.aborted || req._signal?.aborted || res.destroyed) return null;
+  if (req._jsonBody) return req._jsonBody;
+  const raw = await readBody(req);
+  if (req.aborted || req._signal?.aborted || res.destroyed) return null;
+  if (req._bodyTooLarge) {
+    sendProtocolError(res, 413, 'Request body too large', kind);
+    return null;
+  }
+  if (raw == null) return null;
+  let body;
+  try { body = JSON.parse(allowEmpty && !raw ? '{}' : raw); }
+  catch (e) {
+    sendProtocolError(res, 400, 'Invalid JSON body', kind);
+    return null;
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    sendProtocolError(res, 400, 'Request body must be a JSON object', kind);
+    return null;
+  }
+  req._jsonBody = body;
+  return body;
+}
+
+function upstreamErrorStatus(value) {
+  const status = Number(value);
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+}
+
+function upstreamErrorMessage(body, status) {
+  try {
+    const json = JSON.parse(body);
+    const message = json?.error?.message || json?.message;
+    if (typeof message === 'string' && message.trim()) return message;
+  } catch (e) { /* Upstream may return plain text. */ }
+  return body.trim().slice(0, 300) || 'Upstream HTTP ' + status;
 }
 
 // 非流式上游响应的累积上限（审计 P1-1b）：上游半信任，流量不可控，
@@ -739,6 +836,7 @@ function collectAndFinish(upstreamRes, onComplete, maxBytes = MAX_UPSTREAM_BYTES
 }
 
 function sendJSON(res, statusCode, data, extraHeaders) {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
@@ -1141,12 +1239,8 @@ async function handleImageGenerations(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/images/generations';
   req._channel = 'dumate';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const model = body.model || media.DEFAULT_IMAGE_MODEL;
   const r = await media.generateImage({
     prompt: body.prompt,
@@ -1174,12 +1268,8 @@ async function handleVideo(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/videos/generations';
   req._channel = 'dumate';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const model = body.model || media.DEFAULT_VIDEO_MODEL;
   const r = await media.generateVideo({
     prompt: body.prompt,
@@ -1200,12 +1290,8 @@ async function handleSpeech(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/audio/speech';
   req._channel = 'dumate';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const model = body.model || media.DEFAULT_TTS_MODEL;
   const r = await media.synthesizeSpeech({
     input: body.input,
@@ -1238,12 +1324,8 @@ async function handleWebSearch(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/search/web';
   req._channel = 'qwenwork';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const search = require('./qwenwork/search');
   try {
     const r = await search.webSearch({
@@ -1254,7 +1336,7 @@ async function handleWebSearch(req, res) {
     logRequest(req, res, startedAt, { model: 'qwenwork/web-search', stream: false, messages: 0 }, 200, null, { media: 'web_search', results: r.items.length });
     return sendJSON(res, 200, { object: 'search_result', items: r.items, request_id: r.requestId });
   } catch (e) {
-    const status = Number(e.statusCode) || 502;
+    const status = upstreamErrorStatus(e.statusCode);
     logRequest(req, res, startedAt, { model: 'qwenwork/web-search', stream: false, messages: 0 }, status, null, { media: 'web_search', error: e.message });
     return sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
   }
@@ -1266,23 +1348,20 @@ async function handleVoicePolish(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/voice/polish';
   req._channel = 'qwenwork';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const voice = require('./qwenwork/voice');
   try {
     const r = await voice.polishVoiceText(body.text, { accountId: body.account_id });
     if (!r.ok) {
-      logRequest(req, res, startedAt, { model: 'qwenwork/voice-polish', stream: false, messages: 0 }, r.status || 502, null, { media: 'voice_polish', error: r.error });
-      return sendJSON(res, r.status || 502, { error: { message: r.error, type: 'api_error' } });
+      const status = upstreamErrorStatus(r.status);
+      logRequest(req, res, startedAt, { model: 'qwenwork/voice-polish', stream: false, messages: 0 }, status, null, { media: 'voice_polish', error: r.error });
+      return sendJSON(res, status, { error: { message: r.error, type: 'api_error' } });
     }
     logRequest(req, res, startedAt, { model: 'qwenwork/voice-polish', stream: false, messages: 0 }, 200, null, { media: 'voice_polish' });
     return sendJSON(res, 200, { text: r.text });
   } catch (e) {
-    const status = Number(e.statusCode) || 502;
+    const status = upstreamErrorStatus(e.statusCode);
     logRequest(req, res, startedAt, { model: 'qwenwork/voice-polish', stream: false, messages: 0 }, status, null, { media: 'voice_polish', error: e.message });
     return sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
   }
@@ -1292,19 +1371,15 @@ async function handleImageSearch(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/search/images';
   req._channel = 'qwenwork';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   const search = require('./qwenwork/search');
   try {
     const r = await search.imageSearch({ query: body.query || body.q, count: body.count });
     logRequest(req, res, startedAt, { model: 'qwenwork/image-search', stream: false, messages: 0 }, 200, null, { media: 'image_search', results: r.items.length });
     return sendJSON(res, 200, { object: 'image_search_result', items: r.items, request_id: r.requestId });
   } catch (e) {
-    const status = Number(e.statusCode) || 502;
+    const status = upstreamErrorStatus(e.statusCode);
     logRequest(req, res, startedAt, { model: 'qwenwork/image-search', stream: false, messages: 0 }, status, null, { media: 'image_search', error: e.message });
     return sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
   }
@@ -1314,12 +1389,8 @@ async function handleFileUpload(req, res) {
   const startedAt = Date.now();
   req._logPath = '/v1/files/upload';
   req._channel = 'qwenwork';
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try { body = JSON.parse(bodyStr || '{}'); } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const body = await readObjectBody(req, res, 'openai', true);
+  if (!body) return;
   // 请求体形状：{ name, content_base64, mime_type? }。用 base64 而不是
   // multipart，是因为网关没有 multipart 解析器（零第三方依赖），而文件
   // 上传是低频动作，客户端做一次 base64 编码完全可以接受。
@@ -1347,7 +1418,7 @@ async function handleFileUpload(req, res) {
         : '上游只回了 storage_path，file_uuid 由 ACP 会话下发；当前 HTTP 链路无法在对话里引用该文件',
     });
   } catch (e) {
-    const status = Number(e.statusCode) || 502;
+    const status = upstreamErrorStatus(e.statusCode);
     logRequest(req, res, startedAt, { model: 'qwenwork/file-upload', stream: false, messages: 0 }, status, null, { media: 'file_upload', error: e.message });
     return sendJSON(res, status, { error: { message: e.message, type: 'api_error' } });
   }
@@ -1403,14 +1474,9 @@ async function handlePointsModel(req, res, { protocol, stream, startedAt, info }
 }
 
 async function handleOpenAIChat(req, res) {
-  const startedAt = Date.now();  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let reqBody;
-  try {
-    reqBody = JSON.parse(bodyStr);
-  } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const startedAt = Date.now();
+  const reqBody = await readObjectBody(req, res, 'openai');
+  if (!reqBody) return;
 
   const info = reqlog.describeRequest(reqBody);
   req._logPath = '/v1/chat/completions';
@@ -1605,14 +1671,8 @@ function estimateTokens(value) {
 }
 
 async function handleAnthropicCountTokens(req, res) {
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let body;
-  try {
-    body = JSON.parse(bodyStr);
-  } catch (e) {
-    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'Invalid JSON body' } });
-  }
+  const body = await readObjectBody(req, res, 'anthropic');
+  if (!body) return;
   let total = estimateTokens(body.system);
   for (const m of (body.messages || [])) total += estimateTokens(m.content) + 4;
   for (const t of (body.tools || [])) total += estimateTokens(t.description || '') + estimateTokens(JSON.stringify(t.input_schema || {}));
@@ -1635,14 +1695,8 @@ async function handleGoogleModels(req, res) {
 
 async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
   const startedAt = Date.now();
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let googleReq;
-  try {
-    googleReq = JSON.parse(bodyStr);
-  } catch (e) {
-    return sendJSON(res, 400, { error: { code: 400, message: 'Invalid JSON body', status: 'INVALID_ARGUMENT' } });
-  }
+  const googleReq = await readObjectBody(req, res, 'google');
+  if (!googleReq) return;
 
   googleReq.stream = isStream;
   // Google 的模型名在 URL 路径上，body 里没有，埋点要显式带上
@@ -1765,14 +1819,8 @@ async function handleGoogleGenerateContent(req, res, isStream, pathModel) {
 
 async function handleOpenAIResponses(req, res) {
   const startedAt = Date.now();
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let reqBody;
-  try {
-    reqBody = JSON.parse(bodyStr);
-  } catch (e) {
-    return sendJSON(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } });
-  }
+  const reqBody = await readObjectBody(req, res, 'openai');
+  if (!reqBody) return;
 
   const isStream = reqBody.stream !== false; // Codex 默认流式
   const info = reqlog.describeRequest(reqBody);
@@ -1868,14 +1916,8 @@ async function handleOpenAIResponses(req, res) {
 
 async function handleAnthropicMessages(req, res) {
   const startedAt = Date.now();
-  const bodyStr = await readBody(req);
-  if (bodyStr == null) return sendBodyTooLarge(res);
-  let anthropicReq;
-  try {
-    anthropicReq = JSON.parse(bodyStr);
-  } catch (e) {
-    return sendJSON(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'Invalid JSON body' } });
-  }
+  const anthropicReq = await readObjectBody(req, res, 'anthropic');
+  if (!anthropicReq) return;
 
   const info = reqlog.describeRequest(anthropicReq);
   req._logPath = '/v1/messages';
@@ -1947,6 +1989,17 @@ async function handleAnthropicMessages(req, res) {
     if (upstreamRes.fakeResponse) {
       logRequest(req, res, startedAt, info, 502, null, { error: 'upstream_unavailable' });
       return sendJSON(res, 502, { type: 'error', error: { type: 'api_error', message: 'DuMate upstream unavailable' } });
+    }
+
+    if (!(upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300)) {
+      return collectAndFinish(upstreamRes, (data) => {
+        if (req._signal?.aborted || res.destroyed) return;
+        const status = data == null ? 502 : upstreamErrorStatus(upstreamRes.statusCode);
+        const message = data == null ? 'Upstream response too large' : upstreamErrorMessage(data, status);
+        logRequest(req, res, startedAt, info, status, null, { error: message });
+        return sendProtocolError(res, status, message, 'anthropic', upstreamRes.headers?.['retry-after']
+          ? { 'Retry-After': upstreamRes.headers['retry-after'] } : null);
+      });
     }
 
     if (anthropicReq.stream) {
@@ -2261,12 +2314,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = req.url.split('?')[0];
+  const cancellation = new AbortController();
+  req._signal = cancellation.signal;
+  res.once('close', () => { if (!res.writableFinished) cancellation.abort(); });
+  res.on('error', () => cancellation.abort());
 
   // 兜住异步 handler 的拒绝。原来只包了同步 try/catch，而 handler 是 async：
   // `await ensureUpstream()` 抛错时（例如网关先于 DuMate 启动——启动日志里
   // 明确提示「Will retry on first request」就是这条路径）拒绝会绕过同步
   // catch，既不写响应（客户端永久挂起），又变成 unhandledRejection 让进程退出。
   const fail = (err) => {
+    if (res.destroyed || res.writableEnded || req._signal.aborted) return;
     log('Error:', err.message);
     if (!res.headersSent) {
       sendJSON(res, 500, { error: { message: err.message, type: 'api_error' } });
@@ -2412,27 +2470,45 @@ const server = http.createServer(async (req, res) => {
         key = { id: 0, name: 'env:API_KEY', enabled: true };
       }
 
-      // 模型白名单与通道绑定都需要知道请求的是哪个模型。只有 key 真的配了
-      // 这两类规则时才预读请求体——否则给默认路径凭空加一次完整读取。
-      // 预读的内容存到 req._rawBody，handler 里的 readBody 会直接取用，
-      // 不会二次消费流。
+      // Read a restricted conversation body once so the exact same JSON is
+      // validated and dispatched. Unrestricted keys retain the normal lazy read.
       let model = null;
-      const hasModelRule = key && Array.isArray(key.model_allowlist) && key.model_allowlist.length > 0;
-      const hasChannelRule = key && !!key.channel;
-      if ((hasModelRule || hasChannelRule) && req.method === 'POST') {
-        // Google 的模型名在 URL 路径里，且**可能带通道前缀**（qwen/pro），
-        // 所以不能排除 '/'——早期写成 [^:/?]+ 会把 qwen/pro 截断成匹配失败。
-        const gm = url.match(/^\/v1beta\/models\/([^:?]+):/);
+      let missingModelKind = null;
+      const parentKey = key?.parent_id
+        ? keysvc.load().keys.find((candidate) => candidate.id === Number(key.parent_id))
+        : null;
+      const effectivePolicyKey = parentKey || key;
+      const modelPolicy = effectivePolicyKey && (
+        (effectivePolicyKey.model_allowlist?.length || 0) > 0 || effectivePolicyKey.channel || effectivePolicyKey.region
+      );
+      const restricted = !!(modelPolicy || key && (
+        (key.ip_allowlist?.length || 0) > 0 || key.expires_at || key.parent_id ||
+        (key.daily_limit && (Number(key.daily_limit.requests) > 0 || Number(key.daily_limit.tokens) > 0)) ||
+        effectivePolicyKey !== key && ((effectivePolicyKey.ip_allowlist?.length || 0) > 0 ||
+          effectivePolicyKey.expires_at ||
+          Number(effectivePolicyKey.daily_limit?.requests) > 0 || Number(effectivePolicyKey.daily_limit?.tokens) > 0)
+      ));
+      if (restricted && req.method === 'POST') {
+        const gm = url.match(/^\/v1beta\/models\/([^:?]+):(streamGenerateContent|generateContent)$/);
+        const anth = /^(?:\/api\/v1|\/v1)?\/messages(?:\/count_tokens)?$/.test(url);
+        const conversation = anth && !url.endsWith('/count_tokens') || ['/v1/chat/completions','/v1/responses','/responses'].includes(url);
         if (gm) {
           model = decodeURIComponent(gm[1]);
-        } else {
-          const raw = await readBody(req);
-          req._rawBody = raw;
-          try {
-            const parsed = JSON.parse(raw);
-            model = parsed && parsed.model ? String(parsed.model) : null;
-          } catch (e) { model = null; }
+          if (!model.trim()) missingModelKind = 'google';
+        } else if (conversation || modelPolicy && /^\/(?:v1\/)?(?:images|videos)\/generations$|^\/(?:v1\/)?audio\/speech$/.test(url)) {
+          const kind = anth ? 'anthropic' : 'openai';
+          const body = await readObjectBody(req, res, kind, !conversation);
+          if (!body) return;
+          model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+          if (model) body.model = model;
+          else if (conversation) missingModelKind = kind;
+          else if (url.endsWith('/images/generations')) model = body.model = media.DEFAULT_IMAGE_MODEL;
+          else if (url.endsWith('/videos/generations')) model = body.model = media.DEFAULT_VIDEO_MODEL;
+          else if (url.endsWith('/audio/speech')) model = body.model = media.DEFAULT_TTS_MODEL;
         }
+      }
+      if (missingModelKind) {
+        return sendProtocolError(res, 400, 'model is required for a restricted API key', missingModelKind);
       }
       // Claude Desktop 3p 直连只发 claude-* 路由名（无通道前缀），按 key 的
       // 通道解析成带前缀的网关模型名——否则无前缀名会被 router 归进搭子，
@@ -2516,7 +2592,7 @@ const server = http.createServer(async (req, res) => {
       return await handleImageGenerations(req, res);
     }
     if ((url === '/v1/videos/generations' || url === '/videos/generations') && req.method === 'POST') {
-      return handleVideo(req, res);
+      return await handleVideo(req, res);
     }
     if ((url === '/v1/audio/speech' || url === '/audio/speech') && req.method === 'POST') {
       return await handleSpeech(req, res);
@@ -2528,7 +2604,7 @@ const server = http.createServer(async (req, res) => {
       return await handleWebSearch(req, res);
     }
     if ((url === '/v1/voice/polish' || url === '/voice/polish') && req.method === 'POST') {
-      return handleVoicePolish(req, res);
+      return await handleVoicePolish(req, res);
     }
     if ((url === '/v1/search/images' || url === '/search/images') && req.method === 'POST') {
       return await handleImageSearch(req, res);
@@ -2741,13 +2817,19 @@ async function start() {
   });
 }
 
-// 优雅停止（集成阶段）：信号到来时把池状态与计量分桶刷盘再退。
-// SIGINT/SIGTERM 被接管后默认的立即退出没有了，shutdown 里显式 exit。
-process.once('SIGINT', () => { log('收到 SIGINT，刷盘退出…'); boot.shutdown('SIGINT', true); });
-process.once('SIGTERM', () => { log('收到 SIGTERM，刷盘退出…'); boot.shutdown('SIGTERM', true); });
-process.once('exit', () => { try { boot.shutdown('exit'); } catch (e) { /* 退出路径不再抛 */ } });
+// 优雅停止只在作为进程入口时注册，允许离线集成测试复用服务端处理器。
+// Keep the historical test harness contract: verification scripts load the
+// module after setting API_PORT and expect it to listen. Consumers which only
+// import helpers can suppress startup explicitly.
+const autoStart = require.main === module || (!!process.env.API_PORT && process.env.DUMATE_NO_AUTOSTART !== '1');
+if (autoStart) {
+  process.once('SIGINT', () => { log('收到 SIGINT，刷盘退出…'); boot.shutdown('SIGINT', true); });
+  process.once('SIGTERM', () => { log('收到 SIGTERM，刷盘退出…'); boot.shutdown('SIGTERM', true); });
+  process.once('exit', () => { try { boot.shutdown('exit'); } catch (e) { /* 退出路径不再抛 */ } });
+  start().catch(err => {
+    console.error('Fatal:', err);
+    process.exit(1);
+  });
+}
 
-start().catch(err => {
-  console.error('Fatal:', err);
-  process.exit(1);
-});
+module.exports = { server, start, readBody, readObjectBody, upstreamErrorStatus, sendProtocolError };

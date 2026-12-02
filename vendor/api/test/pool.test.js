@@ -405,7 +405,9 @@ test('在途帽:acquire/release 配额正确,pick 跳过满载账号', () => {
 // ---------------------------------------------------------------------------
 test('并发选号:轮询均摊、排除生效、冷却号跳过', () => {
   const clock = makeClock();
-  const p = memPool(clock);
+  // 默认选号已改为加权抽签（DEFAULTS.pickMode='weighted'，带 100ms 防撞号窗口）。
+  // 本用例钉的是轮询语义，显式切回 rr 并关掉窗口；加权语义见 verify-pool-pick.js
+  const p = memPool(clock, { pickMode: 'rr', pickGapMs: 0 });
 
   assert.equal(p.pick(['1', '2', '3']), '1');
   assert.equal(p.pick(['1', '2', '3']), '2');

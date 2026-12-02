@@ -154,6 +154,15 @@ docker logs feixingge    # 记下首次生成的密码 / API Key
 发送域名:   $host
 ```
 
+同样在该反代的 `location /` 里补两行，让控制台拿到访客真实 IP 与协议（容器默认 `DUMATE_TRUST_PROXY=1`，只信任来自内网/回环的代理头）：
+
+```nginx
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+不加的话，所有访客在控制台眼里都是同一个代理 IP：任何人连错 5 次密码就会把管理员一起锁 10 分钟，审计日志里的 IP 也没有意义。加了 `X-Forwarded-Proto` 后，HTTPS 访问时会话 cookie 自动带 `Secure`。
+
 保存后访问 `https://fxg.example.com/` 应看到控制台登录页。
 
 #### 4.2 网关（API）

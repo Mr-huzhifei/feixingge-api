@@ -17,7 +17,7 @@
 const MAX_LINES = 500;
 const MAX_SUBSCRIBERS = 4;
 
-const SENSITIVE_KEY = /(?:^|[^a-z])(token|secret|authorization|cookie|password|passwd|api[_-]?key|refresh[_-]?token|access[_-]?token|private[_-]?key|set-cookie)(?:[^a-z]|$)/i;
+const SENSITIVE_KEY = /(?:^|[^a-z])(token|secret|authorization|cookie|password|passwd|api[_-]?key|refresh[_-]?token|access[_-]?token|private[_-]?key|set-cookie)(?:[^a-z]|$)|密码|口令|密钥/i;
 const SECRET_SHAPE = /Bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 // 形如 `key=value` 且键名敏感：即使整行没有明文标记也要丢
 const SECRET_PAIR = /(?:token|secret|password|passwd|api[_-]?key|cookie)\s*[=:]\s*\S+/i;

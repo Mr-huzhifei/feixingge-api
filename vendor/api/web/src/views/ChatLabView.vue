@@ -604,11 +604,11 @@ onMounted(async () => {
   width: 6px;
 }
 .chat-scroll::-webkit-scrollbar-thumb {
-  background: #c8d0db;
+  background: var(--lab-border-strong);
   border-radius: 3px;
 }
 .chat-scroll::-webkit-scrollbar-thumb:hover {
-  background: #a8b4c4;
+  background: var(--lab-text-mute);
 }
 
 /* ---------- 空态 ---------- */
@@ -631,14 +631,14 @@ onMounted(async () => {
   width: 64px;
   height: 64px;
   border-radius: 20px;
-  background: linear-gradient(135deg, var(--lab-primary-dim), rgba(8, 145, 178, 0.15));
+  background: linear-gradient(135deg, var(--lab-primary-dim), var(--lab-primary-halo));
   color: var(--lab-primary);
   font-size: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 20px;
-  box-shadow: 0 4px 16px rgba(8, 145, 178, 0.12);
+  box-shadow: 0 4px 16px var(--lab-primary-halo-shadow);
 }
 .empty-title {
   font-size: 17px;
@@ -707,9 +707,9 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 .avatar-user {
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(8, 145, 178, 0.25);
+  background: linear-gradient(135deg, var(--lab-primary), var(--lab-primary-strong));
+  color: var(--lab-primary-ink);
+  box-shadow: 0 2px 8px var(--lab-primary-shadow);
 }
 .avatar-bot {
   background: var(--lab-surface-3);
@@ -726,13 +726,13 @@ onMounted(async () => {
   transition: box-shadow 0.2s ease;
 }
 .bubble-user {
-  background: linear-gradient(135deg, #0e7490, #155e75);
-  color: #e8faff;
+  background: linear-gradient(135deg, var(--lab-primary), var(--lab-primary-strong));
+  color: var(--lab-primary-ink);
   border-top-right-radius: 4px;
-  box-shadow: 0 2px 12px rgba(14, 116, 144, 0.3);
+  box-shadow: 0 2px 12px var(--lab-primary-shadow);
 }
 .bubble-user:hover {
-  box-shadow: 0 4px 18px rgba(14, 116, 144, 0.38);
+  box-shadow: 0 4px 18px var(--lab-primary-shadow);
 }
 .bubble-bot {
   background: var(--lab-surface-2);
@@ -746,7 +746,7 @@ onMounted(async () => {
 .bubble-error {
   margin-top: 10px;
   padding: 8px 12px;
-  border-top: 1px dashed rgba(220, 38, 38, 0.35);
+  border-top: 1px dashed var(--lab-danger-line);
   font-size: 12px;
   color: var(--lab-danger);
   display: flex;
@@ -863,7 +863,7 @@ onMounted(async () => {
 }
 .chip-cost {
   background: var(--lab-ok-dim);
-  border-color: rgba(5, 150, 105, 0.25);
+  border-color: var(--lab-ok-line);
   color: var(--lab-ok);
   font-weight: 500;
 }
@@ -942,14 +942,14 @@ onMounted(async () => {
   font-size: 15px;
 }
 .send-btn.ready {
-  background: linear-gradient(135deg, #0891b2, #0e7490);
-  color: #ffffff;
+  background: linear-gradient(135deg, var(--lab-primary), var(--lab-primary-strong));
+  color: var(--lab-primary-ink);
   cursor: pointer;
-  box-shadow: 0 3px 12px rgba(8, 145, 178, 0.28);
+  box-shadow: 0 3px 12px var(--lab-primary-shadow);
 }
 .send-btn.ready:hover {
   transform: translateY(-2px) scale(1.05);
-  box-shadow: 0 6px 20px rgba(8, 145, 178, 0.36);
+  box-shadow: 0 6px 20px var(--lab-primary-shadow);
 }
 .send-btn.ready:active {
   transform: translateY(0) scale(1);

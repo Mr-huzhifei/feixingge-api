@@ -40,6 +40,7 @@ const https = require('https');
 const { WsClient } = require('./wsclient');
 const c = require('./constants');
 const channelPool = require('../channel-pool');
+const providerAbort = require('../provider-abort');
 
 const CHANNEL = 'qwenwork';
 const REQ_ID_PREFIX = 'qacp';
@@ -237,11 +238,25 @@ function sessionModeOf(j) {
   return String((src.extra_data && src.extra_data.mode) || '');
 }
 
-function createSession(token) {
+function createSession(token, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   return new Promise((resolve, reject) => {
     const u = new URL(c.ACP_ORIGIN + c.ACP_SESSIONS_PATH);
     const body = '{}';
-    const req = https.request({
+    let settled = false;
+    let req;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      const err = providerAbort.abortError(opts.signal);
+      if (req) req.destroy(err);
+      finish(reject, err);
+    };
+    req = https.request({
       hostname: u.hostname,
       path: u.pathname,
       method: 'POST',
@@ -259,20 +274,24 @@ function createSession(token) {
         if (res.statusCode >= 400) {
           const e = new Error(`qwen-acp ${res.statusCode}: ${b.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
           e.statusCode = res.statusCode;
-          return reject(e);
+          return finish(reject, e);
         }
         try {
           const j = JSON.parse(b);
           const id = j.id || (j.data && j.data.id) || j.sessionId || (j.data && j.data.sessionId);
-          if (!id) return reject(new Error('qwen-acp: 会话响应缺 id'));
-          resolve({ id, raw: j, ...(sessionModeOf(j) ? { mode: sessionModeOf(j) } : {}) });
+          if (!id) return finish(reject, new Error('qwen-acp: 会话响应缺 id'));
+          finish(resolve, { id, raw: j, ...(sessionModeOf(j) ? { mode: sessionModeOf(j) } : {}) });
         } catch (e) {
-          reject(new Error('qwen-acp: 会话响应不是 JSON'));
+          finish(reject, new Error('qwen-acp: 会话响应不是 JSON'));
         }
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('qwen-acp: 建会话超时')); });
+    req.on('error', (err) => finish(reject, err));
+    req.on('timeout', () => { req.destroy(new Error('qwen-acp: 建会话超时')); finish(reject, new Error('qwen-acp: 建会话超时')); });
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal.aborted) return onAbort();
+    }
     req.write(body);
     req.end();
   });
@@ -280,20 +299,21 @@ function createSession(token) {
 
 // ---- 一个完整回合 ----
 
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function sleep(ms, signal) { return providerAbort.sleep(ms, signal); }
 
 /**
  * 跑一轮 ACP 对话。onChunk 收 OpenAI chunk JSON 串（正文/思维链增量）。
  * 返回 { text, reasoning }。结束判据：见过 running 或增量之后的 idle。
  */
-async function runTurn({ token, sessionId, prompt, onChunk, debug, wsUrl }) {
+async function runTurn({ token, sessionId, prompt, onChunk, debug, wsUrl, signal }) {
+  providerAbort.throwIfAborted(signal);
   const ws = new WsClient(
     // wsUrl 供测试注入本地回环；生产按常量拼（2026-11-04 真实上游探测：
     // wss 握手回 401 JWT verification fails——端点存在、鉴权确为 Bearer JWT，
     // 与 README 结论一致）
     wsUrl || `${c.ACP_ORIGIN.replace(/^http/, 'ws')}${c.ACP_WS_PATH}`,
     { Authorization: `Bearer ${token}` },
-    { idleMs: TURN_TIMEOUT_MS() },
+    { idleMs: TURN_TIMEOUT_MS(), signal }
   );
   const state = {
     sawRunning: false,
@@ -309,6 +329,15 @@ async function runTurn({ token, sessionId, prompt, onChunk, debug, wsUrl }) {
   let finishResolve = null;
   const finished = new Promise((r) => { finishResolve = r; });
   let reqIdSeq = 1;
+  const onAbort = () => {
+    state.error = providerAbort.abortError(signal);
+    finishResolve();
+    ws.close(1000, 'cancelled');
+  };
+  if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  }
 
   const emit = (delta, field) => {
     if (!delta) return;
@@ -372,7 +401,9 @@ async function runTurn({ token, sessionId, prompt, onChunk, debug, wsUrl }) {
   ws.opts.onError = (e) => { if (!state.error) state.error = e; };
 
   try {
+    providerAbort.throwIfAborted(signal);
     await ws.connect();
+    providerAbort.throwIfAborted(signal);
     send({ method: 'ping' });
     send({ method: 'join', params: { sessionId } });
     const id = reqIdSeq++;
@@ -393,7 +424,8 @@ async function runTurn({ token, sessionId, prompt, onChunk, debug, wsUrl }) {
     await finished;
     clearTimeout(timer);
   } finally {
-    ws.close(1000, 'done');
+    if (signal) signal.removeEventListener('abort', onAbort);
+    ws.close(1000, signal && signal.aborted ? 'cancelled' : 'done');
   }
 
   if (state.error) throw state.error;
@@ -457,6 +489,7 @@ async function send(payload, onChunk, opts = {}) {
   const tried = new Set();
   let lastErr = null;
   for (let i = 0; i < Math.min(3, usable.length); i++) {
+    providerAbort.throwIfAborted(opts.signal);
     const sel = channelPool.pickCandidate(CHANNEL, usable.filter((a) => !tried.has(a.id)), {
       sessionKey: channelPool.sessionKeyOf(payload, opts),
       model: `qwen-acp/${model}`,
@@ -466,6 +499,7 @@ async function send(payload, onChunk, opts = {}) {
     const { uid } = sel;
     try {
       const account = await chat.ensureAccount(authStore, sel.account);
+      providerAbort.throwIfAborted(opts.signal);
       if (opts.onAccount) {
         const name = account.nickname || account.uid || `账号 ${account.id}`;
         try { opts.onAccount(name, account.id); } catch (e) { /* 上报失败不影响请求 */ }
@@ -473,7 +507,7 @@ async function send(payload, onChunk, opts = {}) {
       if (opts.onModel) {
         try { opts.onModel(`qwen-acp/${model}`); } catch (e) { /* 同上 */ }
       }
-      const sess = await createSession(account.accessToken);
+      const sess = await createSession(account.accessToken, { signal: opts.signal });
       if (sess.mode) lastSeenMode = sess.mode;
       if (debug && sess.mode) console.log(`[qwen-acp] 上游会话档位: ${sess.mode}`);
       const out = await runTurn({
@@ -482,6 +516,7 @@ async function send(payload, onChunk, opts = {}) {
         prompt,
         onChunk,
         debug,
+        signal: opts.signal,
       });
       channelPool.noteSuccess(CHANNEL, sel.account.id);
       if (sel.account.lastError) {
@@ -517,6 +552,7 @@ async function send(payload, onChunk, opts = {}) {
       };
     } catch (e) {
       lastErr = e;
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       // 探针模式（opts.probe）不喂池——观测动作不把健康账号打成冷却
       if (!opts.probe) {
         channelPool.noteError(CHANNEL, sel.account.id, {
@@ -526,7 +562,7 @@ async function send(payload, onChunk, opts = {}) {
       // 4xx 是请求本身的问题，换号无用
       const st = Number(e.statusCode) || 0;
       if (st >= 400 && st < 500 && st !== 401 && st !== 402 && st !== 429) throw e;
-      await sleep(300);
+      await sleep(300, opts.signal);
     } finally {
       channelPool.release(uid);
     }

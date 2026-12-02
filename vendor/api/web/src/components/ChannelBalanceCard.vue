@@ -115,7 +115,7 @@ onMounted(() => load())
   gap: 12px;
   align-items: center;
   padding: 10px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid var(--lab-border);
 }
 .cb-row:last-of-type {
   border-bottom: none;
@@ -135,14 +135,14 @@ onMounted(() => load())
 }
 .cb-unit {
   font-size: 11px;
-  color: rgb(148 163 184);
+  color: var(--lab-text-mute);
 }
 .cb-unlimited {
-  color: rgb(34 211 238);
+  color: var(--lab-info);
   font-weight: 600;
 }
 .cb-unknown {
-  color: rgb(100 116 139);
+  color: var(--lab-text-mute);
 }
 @media (max-width: 768px) {
   .cb-row {

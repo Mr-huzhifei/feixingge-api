@@ -40,6 +40,7 @@ function fefoUidSet() {
 }
 // 出站代理工厂（E 包接线）：runOnce 按账号解析 agent
 const proxyAgent = require('../proxy-agent');
+const providerAbort = require('../provider-abort');
 
 // 在飞请求计数。积分归因在并发下有个本质限制：两个请求同时在飞时，
 // 「前后差值」分不清是谁消耗的——总和正确，单项归属不准。
@@ -132,7 +133,9 @@ function markFailure(account, msg) {
  * @returns {Promise<object>} 非流式返回 chat.completion；流式返回 { streamed:true }
  */
 async function runOnce(account, payload, onChunk, opts) {
+  providerAbort.throwIfAborted(opts.signal);
   const auth = await chat.ensureAccount(authStore, account);
+  providerAbort.throwIfAborted(opts.signal);
   const modelKey = chat.resolveModelKey(payload && payload.model);
   // 出站代理（E 包接线）：账号 proxy 字段 > 全局 DUMATE_PROXY，无代理 null 直连。
   // 千问账号记录暂无 proxy 字段（代理字段只在搭子 web 账号上），走全局默认。
@@ -169,6 +172,7 @@ async function runOnce(account, payload, onChunk, opts) {
       if (settled) return;
       settled = true;
       inFlight = Math.max(0, inFlight - 1);
+      if (opts.signal && opts.signal.aborted) return;
       // reqId 由调用方（server.js）生成，与请求埋点同源：归因要等结算，
       // 时间戳对不上，只有这个键能把两边精确配对
       credits.capture({
@@ -188,6 +192,7 @@ async function runOnce(account, payload, onChunk, opts) {
     let gate = null;
     let res = null;
     for (;;) {
+      providerAbort.throwIfAborted(opts.signal);
       const built = await buildRound(curPayload);
       const settle = beginRound();
       let firstErr = null;
@@ -226,9 +231,11 @@ async function runOnce(account, payload, onChunk, opts) {
             }
           }
           deliver(inner);
-        }, { agent });
+        }, { agent, signal: opts.signal });
       } catch (e) {
-        // postStream 自己抛的是网络错误，也要收尾，否则 inFlight 会一直涨。
+        settle();
+        if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
+        // postStream 自己抛的是网络错误，也要收尾，否则 inFlight 会一直涨.
         // 同样要把「下游已收到输出」标出来：reasoning 是直发的，有一帧出去了
         // 就不能再换号重来（客户端会看到两段内容）。
         settle();
@@ -269,9 +276,10 @@ async function runOnce(account, payload, onChunk, opts) {
   let attempt = 0;
   let curPayload = payload;
   for (;;) {
+    providerAbort.throwIfAborted(opts.signal);
     const built = await buildRound(curPayload);
     const settle = beginRound();
-    const res = await chat.post(built.url, built.body, built.headers, { agent })
+    const res = await chat.post(built.url, built.body, built.headers, { agent, signal: opts.signal })
       .catch((e) => { settle(); throw e; });
     const es = chat.envelopeStatus(res.raw);
     if (es && es.code >= 400) {
@@ -321,6 +329,7 @@ const MAX_ATTEMPTS = 3;
  * bodyJson 在 runOnce 里按账号构造（签名需要该账号的 uid/token/machineId）。
  */
 async function send(payload, onChunk, opts = {}) {
+  providerAbort.throwIfAborted(opts.signal);
   const tried = new Set();
   const errors = [];
   // 上游模型名（去掉通道前缀）：池的模型级负缓存与故障喂入都按它记
@@ -343,6 +352,7 @@ async function send(payload, onChunk, opts = {}) {
   }
 
   for (let i = 0; i < MAX_ATTEMPTS; i++) {
+    providerAbort.throwIfAborted(opts.signal);
     const account = sel.account;
     const uid = sel.uid; // 本次尝试占用的池记录；catch 里 sel 会被换号，finally 只放它
     tried.add(account.id);
@@ -369,8 +379,9 @@ async function send(payload, onChunk, opts = {}) {
       }
       return result;
     } catch (e) {
+      if (providerAbort.isAborted(e, opts.signal)) throw providerAbort.abortError(opts.signal);
       const code = Number(e.statusCode) || 0;
-      // 失败喂池：类别判定在 upstream-errors.classify，池动作按类别分发。
+      // 失败喂池：类别判定在 upstream-errors.classify，池动作按类别分发.
       // **探针模式（opts.probe）跳过写型惩罚**——billing-check 是观测动作，
       // 不把健康账号打成冷却（hub v1.7.20 #134 的教训），错误照常上抛。
       if (!opts.probe) {
